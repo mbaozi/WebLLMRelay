@@ -419,8 +419,16 @@ def set_headless_setting(flag: bool) -> None:
 
 
 def get_browser_setting() -> str:
-    """当前浏览器选择:chromium(内置)/ msedge(系统 Edge),默认 chromium。"""
-    return str(_store.get_settings().get("browser", "chromium"))
+    """当前浏览器选择(chromium 内置 / msedge 系统 Edge),默认 chromium。
+
+    若存储的选项当前不可用(如 chromium 未下载),自动回退到第一个可用项,
+    避免"设置了 chromium 但没装浏览器"导致启动失败。
+    """
+    stored = str(_store.get_settings().get("browser", "chromium"))
+    avail = available_browsers()
+    if stored in avail:
+        return stored
+    return avail[0] if avail else "chromium"
 
 
 def set_browser_setting(value: str) -> None:
