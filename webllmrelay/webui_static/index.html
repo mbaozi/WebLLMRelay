@@ -1,0 +1,872 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>WebLLMRelay 配置中心</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #f2f4f9;
+    --card: #ffffff;
+    --border: #e6e9f2;
+    --text: #1b2333;
+    --muted: #69718a;
+    --primary: #4f46e5;
+    --primary-2: #7c3aed;
+    --primary-soft: #eef0ff;
+    --ok: #16a34a;
+    --ok-soft: #e6f6ec;
+    --warn: #d97706;
+    --warn-soft: #fdf1df;
+    --danger: #dc2626;
+    --danger-soft: #fdecec;
+    --radius: 14px;
+    --shadow: 0 1px 3px rgba(20,30,60,.06), 0 1px 2px rgba(20,30,60,.04);
+    --shadow-lg: 0 8px 28px rgba(20,30,60,.10);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    padding: 28px 24px 24px;
+    max-width: 1120px;
+    margin: 0 auto;
+  }
+
+  /* ---------- 头部 ---------- */
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
+  .logo {
+    width: 38px; height: 38px; border-radius: 11px;
+    background: linear-gradient(135deg, var(--primary), var(--primary-2));
+    display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 18px;
+    box-shadow: 0 4px 12px rgba(79,70,229,.30);
+  }
+  .brand { display: flex; flex-direction: column; }
+  .brand h1 { font-size: 20px; font-weight: 700; letter-spacing: -.02em; }
+  .brand .sub { font-size: 12.5px; color: var(--muted); }
+  .status-pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    background: var(--ok-soft); color: var(--ok); font-size: 13px; font-weight: 600;
+    padding: 6px 12px; border-radius: 999px;
+  }
+  .status-pill .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+  .status-pill.off { background: var(--danger-soft); color: var(--danger); }
+  .header-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+  #setupBtn {
+    border-radius: 999px; padding: 6px 14px; font-size: 13px; font-weight: 600;
+    background: var(--primary-soft); color: var(--primary);
+    border: 1px solid #c9d2fe;
+  }
+  #setupBtn:hover { background: #e2e7ff; border-color: var(--primary); }
+  .github-link {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 34px; height: 34px; border-radius: 50%;
+    color: var(--muted); border: 1px solid var(--border); background: #fff;
+    transition: all .15s;
+  }
+  .github-link:hover { color: var(--text); background: #f3f5fb; border-color: #d5daea; }
+
+  /* ---------- 页脚 ---------- */
+  .page-footer {
+    margin-top: 10px; padding: 14px 0 2px;
+    border-top: 1px solid var(--border);
+    text-align: center; font-size: 12.5px; color: var(--muted);
+  }
+  .page-footer a { color: var(--muted); text-decoration: none; font-weight: 600; transition: color .15s; }
+  .page-footer a:hover { color: var(--primary); }
+
+  /* ---------- 通用卡片 ---------- */
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 16px 18px; margin-bottom: 16px; box-shadow: var(--shadow);
+  }
+
+  /* ---------- 顶部设置条 ---------- */
+  .settings-bar { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .settings-bar .label { font-size: 14px; font-weight: 600; }
+  .settings-bar .hint { font-size: 12.5px; color: var(--muted); }
+  .browser-picker { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+  .browser-picker select {
+    padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px;
+    font-size: 13px; font-family: inherit; background: #fff; color: var(--text);
+  }
+  .browser-picker select:focus { outline: 2px solid #c7d2fe; border-color: var(--primary); }
+  .switch { position: relative; width: 42px; height: 24px; flex-shrink: 0; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider {
+    position: absolute; inset: 0; cursor: pointer; border-radius: 999px;
+    background: #cbd3e2; transition: .2s;
+  }
+  .slider::before {
+    content: ""; position: absolute; width: 18px; height: 18px; border-radius: 50%;
+    left: 3px; top: 3px; background: #fff; transition: .2s; box-shadow: 0 1px 3px rgba(0,0,0,.25);
+  }
+  .switch input:checked + .slider { background: var(--primary); }
+  .switch input:checked + .slider::before { transform: translateX(18px); }
+
+  /* ---------- 测试工具条 ---------- */
+  .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .toolbar label { color: var(--muted); font-size: 13px; }
+  .toolbar input {
+    flex: 1; min-width: 220px; padding: 9px 12px; border: 1px solid var(--border);
+    border-radius: 9px; font-size: 14px; font-family: inherit; background: #fafbfd;
+  }
+  .toolbar input:focus { outline: 2px solid #c7d2fe; border-color: var(--primary); background: #fff; }
+
+  /* ---------- 按钮 ---------- */
+  button {
+    padding: 8px 14px; border: 1px solid var(--border); background: #fff;
+    border-radius: 9px; font-size: 13px; font-weight: 500; cursor: pointer;
+    color: var(--text); transition: all .15s; font-family: inherit;
+    white-space: nowrap;  /* 防止按钮文字/忙态内容换行 */
+  }
+  button:hover { background: #f3f5fb; border-color: #d5daea; }
+  button.primary {
+    background: linear-gradient(135deg, var(--primary), var(--primary-2));
+    border-color: transparent; color: #fff;
+  }
+  button.primary:hover { filter: brightness(1.06); }
+  button.primary:disabled { opacity: .55; cursor: not-allowed; filter: none; }
+  button.ghost { background: transparent; border-color: transparent; color: var(--muted); }
+  button.ghost:hover { color: var(--danger); background: var(--danger-soft); }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  button.danger-btn { color: var(--danger); border-color: #f3c2c4; }
+  button.danger-btn:hover { background: var(--danger-soft); }
+  button.danger-solid { background: var(--danger); border-color: var(--danger); color: #fff; }
+  button.danger-solid:hover { background: #b91c1c; filter: none; }
+  .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid #c7d2fe; border-top-color: var(--primary); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* ---------- 平台卡片网格 ---------- */
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; margin-bottom: 22px; }
+  .plat-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 16px; display: flex; flex-direction: column; gap: 13px; box-shadow: var(--shadow);
+    transition: transform .15s, box-shadow .15s;
+  }
+  .plat-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-lg); }
+  .plat-head { display: flex; align-items: flex-start; gap: 10px; }
+  .plat-avatar {
+    width: 38px; height: 38px; border-radius: 11px; flex-shrink: 0;
+    display: grid; place-items: center; font-size: 18px; font-weight: 700; color: #fff;
+    background: linear-gradient(135deg, #6366f1, #8b5cf6);
+  }
+  .plat-info { min-width: 0; }
+  .plat-name { font-size: 16px; font-weight: 650; }
+  .plat-key { font-family: Consolas, monospace; font-size: 12px; color: var(--muted); }
+  .plat-login { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; }
+  .login-dot { width: 8px; height: 8px; border-radius: 50%; }
+  .login-dot.on { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
+  .login-dot.off { background: #b7bfcf; }
+  .login-dot.wait { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+  .plat-caps { display: flex; gap: 6px; flex-wrap: wrap; }
+  .cap {
+    font-size: 11.5px; padding: 2px 9px; border-radius: 999px; font-weight: 500;
+    background: #eef1f8; color: #4b5563;
+  }
+  .cap.img { background: #f3e8ff; color: #7e22ce; }
+  .cap.ok { background: var(--ok-soft); color: var(--ok); }
+  .cap.warn { background: var(--warn-soft); color: var(--warn); }
+  .plat-actions { display: flex; gap: 8px; margin-top: auto; justify-content: flex-end; }
+  /* 104px:容纳「测试中…」+ 转圈(约98px),防止忙态内容换行 */
+  .plat-actions button { width: 104px; }
+
+  /* ---------- 日志面板 ---------- */
+  .log-card { padding: 0; overflow: hidden; }
+  .log-header {
+    display: flex; align-items: center; gap: 10px; padding: 14px 18px;
+    border-bottom: 1px solid var(--border);
+  }
+  .log-header h2 { font-size: 15px; font-weight: 650; }
+  .log-header .hint { font-size: 12px; color: var(--muted); }
+  .log-header .live { margin-left: auto; font-size: 11.5px; color: var(--ok); background: var(--ok-soft); padding: 3px 9px; border-radius: 999px; font-weight: 600; }
+  .log-body {
+    background: #0e1526; max-height: 460px; overflow: auto; padding: 12px 16px;
+    font-family: Consolas, "Cascadia Mono", monospace; font-size: 12.5px; line-height: 1.8;
+  }
+  .log-empty { color: #46536b; }
+  .log-line { color: #b6c2d6; word-break: break-all; }
+  .log-line .t { color: #5b6b86; }
+  .log-line .s { color: #8194b3; }
+  .log-line .d { color: #c7d2e8; }
+  .log-line.login .s { color: #5fb4ff; }
+  .log-line.ok .s { color: #4ade80; }
+  .log-line.fail .s { color: #f87171; }
+  .log-line a { color: #7dd3fc; text-decoration: none; }
+  .log-line a:hover { text-decoration: underline; }
+  .log-line .sep { color: #3c4a63; }
+
+  /* ---------- Toast(右上角提示) ---------- */
+  .toast-wrap {
+    position: fixed; top: 18px; right: 18px; z-index: 1000;
+    display: flex; flex-direction: column; gap: 10px; max-width: 360px;
+  }
+  .toast {
+    pointer-events: auto; background: #1f2937; color: #f3f4f6;
+    border-radius: 10px; padding: 10px 14px; font-size: 13px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.18);
+    display: flex; align-items: flex-start; gap: 8px;
+    animation: toastIn .22s ease;
+  }
+  .toast.success { background: #065f46; }
+  .toast.error { background: #7f1d1d; }
+  .toast .t-ico { flex-shrink: 0; line-height: 1.4; }
+  @keyframes toastIn { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+  .toast.out { opacity: 0; transition: opacity .25s; }
+
+  /* ---------- MCP 接入弹窗 ---------- */
+  .modal-overlay {
+    position: fixed; inset: 0; background: rgba(15,20,38,.55); backdrop-filter: blur(2px);
+    display: none; align-items: center; justify-content: center; z-index: 900; padding: 20px;
+  }
+  .modal-overlay.open { display: flex; }
+  .modal {
+    background: var(--card); border-radius: 16px; box-shadow: 0 24px 70px rgba(10,15,35,.35);
+    width: 100%; max-width: 620px; max-height: 85vh; overflow: auto;
+    animation: modalIn .22s ease;
+  }
+  @keyframes modalIn { from { opacity: 0; transform: translateY(12px) scale(.98); } to { opacity: 1; transform: none; } }
+  .modal-head {
+    display: flex; align-items: center; gap: 10px; padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+    background: linear-gradient(135deg, var(--primary-soft), #fafafa);
+  }
+  .modal-head h2 { font-size: 16px; font-weight: 700; flex: 1; }
+  .modal-body { padding: 18px 20px 20px; }
+  .setup-intro { font-size: 13px; color: var(--muted); margin-bottom: 16px; }
+  .setup-method { margin-bottom: 18px; }
+  .setup-method-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .setup-tag {
+    font-size: 11px; font-weight: 700; color: #fff;
+    background: linear-gradient(135deg, var(--primary), var(--primary-2));
+    padding: 2px 8px; border-radius: 999px;
+  }
+  .setup-title { font-size: 14px; font-weight: 600; }
+  .code-wrap { position: relative; }
+  .code-block {
+    width: 100%; margin: 0; box-sizing: border-box;
+    background: #0e1526; color: #c7d2e8; border: 1px solid #1d2740;
+    border-radius: 10px; padding: 12px 56px 12px 14px;
+    font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px;
+    white-space: pre-wrap; word-break: break-all; line-height: 1.65;
+  }
+  /* 复制按钮:浮在代码块右上角,不占横向空间 */
+  .copy-btn {
+    position: absolute; top: 8px; right: 8px;
+    padding: 3px 10px; font-size: 12px;
+    background: rgba(255,255,255,.07); color: #b9c5dd;
+    border: 1px solid rgba(255,255,255,.16); border-radius: 6px;
+  }
+  .copy-btn:hover { background: rgba(255,255,255,.16); color: #fff; border-color: rgba(255,255,255,.3); }
+  .setup-note { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.5; }
+  .tools-grid { display: grid; gap: 10px; margin-top: 4px; }
+  .tool-item {
+    background: #f6f7fb; border: 1px solid var(--border); border-radius: 10px;
+    padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  .tool-item:hover { border-color: #c9d2ec; box-shadow: 0 2px 8px rgba(20,30,60,.06); }
+  .tool-head { display: flex; align-items: center; gap: 8px; }
+  .tool-code {
+    font-family: Consolas, monospace; font-size: 13px; font-weight: 600;
+    color: var(--primary); background: var(--primary-soft); padding: 2px 10px; border-radius: 6px;
+  }
+  .tool-kind {
+    margin-left: auto; font-size: 11px; padding: 1px 8px; border-radius: 999px;
+    background: #eef1f8; color: #4b5563;
+  }
+  .tool-kind.img { background: #f3e8ff; color: #7e22ce; }
+  .tool-kind.list { background: var(--ok-soft); color: var(--ok); }
+  .tool-params { font-family: Consolas, monospace; font-size: 11.5px; color: var(--muted); }
+  .tool-hint { font-size: 12px; color: var(--muted); }
+  .platform-note { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 12px; font-size: 12px; color: var(--muted); }
+  .pchip { background: var(--ok-soft); color: var(--ok); padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; }
+
+  @media (max-width: 640px) {
+    body { padding: 18px 14px 20px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="toast-wrap" id="toastWrap"></div>
+
+<header>
+  <div class="logo">R</div>
+  <div class="brand">
+    <h1>WebLLMRelay 配置中心</h1>
+    <span class="sub">给智能体接入网页大模型:通过统一 MCP 接口,复用网页登录态,调用各平台大模型的对话与生图能力</span>
+  </div>
+  <div class="header-right">
+    <span class="status-pill" id="serviceStatus"><span class="dot"></span>服务运行中</span>
+    <button type="button" id="setupBtn" title="查看如何把 WebLLMRelay 接入 MCP 客户端">MCP 接入说明</button>
+    <a class="github-link" href="https://github.com/mbaozi/WebLLMRelay" target="_blank" rel="noopener" title="GitHub 仓库" aria-label="GitHub 仓库">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+    </a>
+  </div>
+</header>
+
+<!-- 顶部设置 -->
+<div class="card">
+  <div class="settings-bar">
+    <span class="label">智能体调用时隐藏浏览器</span>
+    <label class="switch">
+      <input type="checkbox" id="headlessToggle">
+      <span class="slider"></span>
+    </label>
+    <span class="hint">开启后问答与生图静默运行(不弹浏览器窗口);登录窗口始终可见。</span>
+    <span class="browser-picker" style="margin-left:auto">
+      <label for="browserSelect">浏览器</label>
+      <select id="browserSelect"></select>
+    </span>
+    <button class="danger-btn" id="clearDataBtn" title="删除浏览器数据并清空所有登录/验证状态">删除浏览器数据</button>
+  </div>
+</div>
+
+<!-- 测试工具条 -->
+<div class="card">
+  <div class="toolbar">
+    <label>测试对话 / 生图:</label>
+    <input id="testQuestion" value="用一句话回答:1+1等于几?" placeholder="输入测试问题或生图提示词">
+    <button type="button" class="primary" id="testAllBtn">测试全部平台</button>
+  </div>
+</div>
+
+<!-- 平台卡片 -->
+<div class="grid" id="providerGrid"></div>
+
+<!-- 活动日志 -->
+<div class="card log-card">
+  <div class="log-header">
+    <h2>活动日志</h2>
+    <span class="hint">测试 / 问答 / 生图结果都在这里查看</span>
+    <span class="live" id="logLive">● 自动刷新</span>
+  </div>
+  <div class="log-body" id="logBox"></div>
+</div>
+
+<!-- MCP 客户端接入弹窗 -->
+<div class="modal-overlay" id="setupModal">
+  <div class="modal">
+    <div class="modal-head">
+      <h2>MCP 客户端接入</h2>
+      <button class="ghost" id="setupClose" title="关闭" style="font-size:16px">✕</button>
+    </div>
+    <div class="modal-body">
+      <p class="setup-intro">把 WebLLMRelay 接入 <strong>MCP 客户端</strong>,让<strong>智能体</strong>直接调用网页大模型的<strong>对话与生图</strong>能力。配置已按当前环境生成,点「复制」即用。</p>
+
+      <div class="setup-method">
+        <div class="setup-method-head">
+          <span class="setup-tag">方式一</span>
+          <span class="setup-title">HTTP 传输</span>
+          <span class="badge blue">推荐 · 单端口</span>
+        </div>
+        <div class="code-wrap">
+          <pre class="code-block" id="httpCfg"></pre>
+          <button class="copy-btn" onclick="copyText('httpCfg')">复制</button>
+        </div>
+        <div class="setup-note">在 MCP 客户端添加「URL / HTTP 服务器」,填入左侧 JSON。WebUI 与 MCP 同端口,多客户端共享一个服务。</div>
+      </div>
+
+      <div class="setup-method">
+        <div class="setup-method-head">
+          <span class="setup-tag">方式二</span>
+          <span class="setup-title">stdio 传输</span>
+          <span class="badge">客户端启动</span>
+        </div>
+        <div class="code-wrap">
+          <pre class="code-block" id="stdioCfg"></pre>
+          <button class="copy-btn" onclick="copyText('stdioCfg')">复制</button>
+        </div>
+        <div class="setup-note">适用于「命令 / stdio」类型的客户端,客户端自己把 server 拉起(command / args / cwd)。</div>
+      </div>
+
+      <div class="setup-method">
+        <div class="setup-method-head">
+          <span class="setup-tag">工具</span>
+          <span class="setup-title">接入后可用</span>
+        </div>
+        <div class="tools-grid">
+          <div class="tool-item">
+            <div class="tool-head"><code class="tool-code">ask_web_llm</code><span class="tool-kind">文本问答</span></div>
+            <div class="tool-params">platform, prompt, conversation_id</div>
+            <div class="tool-hint">conversation_id 留空 = 新会话,传入 = 续聊(保留上下文)</div>
+          </div>
+          <div class="tool-item">
+            <div class="tool-head"><code class="tool-code">ask_web_llm_image</code><span class="tool-kind img">生图</span></div>
+            <div class="tool-params">platform, prompt</div>
+            <div class="tool-hint">平台需支持生图;传 conversation_id 可基于原图续调</div>
+          </div>
+          <div class="tool-item">
+            <div class="tool-head"><code class="tool-code">list_web_llms</code><span class="tool-kind list">查询</span></div>
+            <div class="tool-params">无参数</div>
+            <div class="tool-hint">返回当前已接入的平台列表</div>
+          </div>
+        </div>
+        <div class="platform-note"><span>platform 取值:</span><span id="platformChips"></span></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 删除浏览器数据二次确认 -->
+<div class="modal-overlay" id="confirmModal">
+  <div class="modal" style="max-width:420px">
+    <div class="modal-head">
+      <h2>删除浏览器数据</h2>
+      <button class="ghost" id="confirmClose" style="font-size:16px">✕</button>
+    </div>
+    <div class="modal-body">
+      <p style="font-size:14px;margin-bottom:8px">确定要删除所有浏览器数据吗?</p>
+      <p class="setup-note">将删除浏览器登录数据,并清除所有平台的<strong>登录状态</strong>与<strong>已验证</strong>标记。删除后所有平台都需要重新登录、重新测试验证。</p>
+      <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:18px">
+        <button id="confirmCancel">取消</button>
+        <button class="danger-solid" id="confirmOk">确认删除</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<footer class="page-footer">
+  Powered by <a href="https://mbaozi.cn/" target="_blank" rel="noopener">是萌包子吖</a>
+</footer>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let providers = [];
+
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
+function linkify(s) {
+  // 入参已转义;把 http(s) 链接变成可点击
+  return s.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+}
+
+// ---------- Toast(右上角瞬时提示) ----------
+function showToast(msg, type) {
+  const wrap = $("toastWrap");
+  if (!wrap) return;
+  const el = document.createElement("div");
+  el.className = "toast" + (type ? " " + type : "");
+  const icon = type === "success" ? "✓" : type === "error" ? "✕" : "ℹ";
+  el.innerHTML = `<span class="t-ico">${icon}</span><span>${escapeHtml(msg)}</span>`;
+  wrap.appendChild(el);
+  setTimeout(() => {
+    el.classList.add("out");
+    setTimeout(() => el.remove(), 300);
+  }, type === "error" ? 6000 : 4000);
+}
+
+// ---------- 平台列表 ----------
+async function loadProviders() {
+  try {
+    const r = await fetch("/api/providers");
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    providers = await r.json();
+    renderCards();
+  } catch (e) {
+    showToast("加载平台失败: " + e.message, "error");
+  }
+}
+
+// 徽章状态指纹:in=已登录 / wait=待确认 / out=未登录
+function badgeState(p) {
+  return p.logged_in ? "in" : (p.method === "unknown" ? "wait" : "out");
+}
+
+function loginBadge(p) {
+  let badge;
+  if (p.logged_in) {
+    const tip = p.checked_at ? `最近确认: ${p.checked_at}` : "已登录";
+    badge = `<span class="login-dot on"></span><span style="color:var(--ok)" title="${escapeHtml(tip)}">已登录</span>`;
+  } else if (p.method === "unknown") {
+    badge = '<span class="login-dot wait"></span><span style="color:var(--warn)">待确认</span>';
+  } else {
+    badge = '<span class="login-dot off"></span><span style="color:var(--muted)">未登录</span>';
+  }
+  const reset = p.logged_in
+    ? `<button class="ghost reset-login-btn" title="标为未登录" style="padding:0 4px">清除</button>`
+    : "";
+  return `${badge}<button class="ghost check-login-btn" title="重新检测登录状态" style="padding:0 4px">检测</button>${reset}`;
+}
+
+function renderCards() {
+  const grid = $("providerGrid");
+  grid.innerHTML = "";
+  for (const p of providers) {
+    grid.appendChild(buildCard(p));
+  }
+}
+
+function buildCard(p) {
+  const card = document.createElement("div");
+  card.className = "plat-card";
+  card.dataset.key = p.key;
+
+  const caps = [];
+  caps.push('<span class="cap">文本</span>');
+  if (p.supports_image) caps.push('<span class="cap img">生图</span>');
+  caps.push(p.verified
+    ? '<span class="cap ok">已验证</span>'
+    : '<span class="cap warn">未验证</span>');
+  const avatar = escapeHtml((p.name || "?").slice(0, 1));
+
+  card.innerHTML = `
+    <div class="plat-head">
+      <div class="plat-avatar">${avatar}</div>
+      <div class="plat-info">
+        <div class="plat-name">${escapeHtml(p.name)}</div>
+        <div class="plat-key">${escapeHtml(p.key)}</div>
+      </div>
+      <div class="plat-login">${loginBadge(p)}</div>
+    </div>
+    <div class="plat-caps">${caps.join("")}</div>
+    <div class="plat-actions"></div>
+  `;
+
+  card.querySelector(".plat-login").dataset.state = badgeState(p);
+  renderActions(card, p);
+  const resetBtn = card.querySelector(".reset-login-btn");
+  if (resetBtn) resetBtn.onclick = () => resetLogin(p.key);
+  const checkBtn = card.querySelector(".check-login-btn");
+  if (checkBtn) checkBtn.onclick = () => checkLogin(p.key, p.name, checkBtn);
+  return card;
+}
+
+// 手动触发一次真实登录检测
+async function checkLogin(key, name, btn) {
+  if (btn) { btn.disabled = true; btn.textContent = "检测中"; }
+  showToast("正在检测登录状态(" + name + ")…");
+  try {
+    const r = await fetch("/api/login/check?key=" + encodeURIComponent(key), { method: "POST" });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || ("HTTP " + r.status));
+  } catch (err) {
+    showToast("登录检测失败: " + err.message, "error");
+  } finally {
+    await loadProviders();
+    if (btn) { btn.disabled = false; btn.textContent = "检测"; }
+  }
+}
+
+// 动作按钮:确认未登录时两个测试按钮禁用;「待确认」放开(测一次即可确认);
+// 登录后「网页登陆」变「打开网页」
+function renderActions(card, p) {
+  const box = card.querySelector(".plat-actions");
+  const loggedIn = !!p.logged_in;
+  const canTest = loggedIn || p.method === "unknown";
+  const testImg = p.supports_image
+    ? `<button class="img-btn" ${canTest ? "" : "disabled"}>测试生图</button>`
+    : "";
+  box.innerHTML = `
+    ${testImg}
+    <button class="test-btn" ${canTest ? "" : "disabled"}>测试对话</button>
+    <button class="login-btn">${loggedIn ? "打开网页" : "网页登陆"}</button>
+  `;
+  box.querySelector(".test-btn").onclick = () => testOne(p.key, p.name, box.querySelector(".test-btn"));
+  const iBtn = box.querySelector(".img-btn");
+  if (iBtn) iBtn.onclick = () => testImage(p.key, p.name, iBtn);
+  box.querySelector(".login-btn").onclick = () => openPlatform(p.key, p.name);
+}
+
+// 用内置浏览器(持久化 profile)打开平台页面,保持登录态。
+// 「网页登陆」与「打开网页」共用:都在内置浏览器中打开目标站点,
+// 复用登录窗口逻辑(带 profile 锁,关闭窗口后自动检测登录)。
+async function openPlatform(key, name) {
+  showToast("正在用内置浏览器打开(" + name + ")…");
+  try {
+    const r = await fetch("/api/login/start?key=" + encodeURIComponent(key), { method: "POST" });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || ("HTTP " + r.status));
+    showToast("已打开(" + name + "),在内置浏览器窗口中操作,完成后关闭窗口即可");
+    await loadLogs();
+  } catch (err) {
+    showToast("打开失败: " + err.message, "error");
+  }
+}
+
+function parseLogLine(line) {
+  // 2026-08-20 23:33:57 | call | doubao | 详情(可能含 | )
+  const m = line.match(/^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) \| (\w+) \| ([^|]+?) \| ([\s\S]+)$/);
+  return m ? { t: m[1], s: m[2], k: m[3], d: m[4] } : null;
+}
+
+function renderLogs(text) {
+  const body = $("logBox");
+  // 是否停靠在底部(误差 40px 内);不是则更新后不抢滚动,方便回看历史
+  const nearBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 40;
+  const lines = (text || "").split("\n").filter((l) => l.trim());
+  if (!lines.length) {
+    body.innerHTML = '<div class="log-empty">(暂无日志)</div>';
+    return;
+  }
+  body.innerHTML = lines.map((line) => {
+    const p = parseLogLine(line);
+    if (!p) return `<div class="log-line">${escapeHtml(line)}</div>`;
+    const cls = p.s === "login" ? "login" : (p.d.includes("失败") ? "fail" : "ok");
+    // 多个空格分隔的 URL 自动断行,方便查看(生图多张时)
+    // 注意:断行须在 linkify 之前做,否则 URL 已被包进 <a href> 标签,前面不再是空格
+    const detailHtml = linkify(escapeHtml(p.d).replace(/\s+(?=https?:\/\/)/gi, "<br>"));
+    return `<div class="log-line ${cls}">` +
+      `<span class="t">${p.t}</span>` +
+      `<span class="sep"> │ </span>` +
+      `<span class="s">${escapeHtml(p.s)}</span>` +
+      `<span class="sep"> │ </span>` +
+      `<span class="s">${escapeHtml(p.k)}</span>` +
+      `<span class="sep"> │ </span>` +
+      `<span class="d">${detailHtml}</span>` +
+      `</div>`;
+  }).join("");
+  // 只在底部时才跟随新日志滚动;用户滚上去回看历史时不打扰
+  if (nearBottom) body.scrollTop = body.scrollHeight;
+}
+
+async function loadLogs() {
+  try {
+    const r = await fetch("/api/logs");
+    if (!r.ok) return;
+    const data = await r.json();
+    renderLogs(data.logs);
+  } catch (e) { /* 静默 */ }
+}
+
+// 只原地更新登录徽章,不重建卡片(避免打断用户操作)
+async function refreshLoginBadges() {
+  try {
+    const r = await fetch("/api/providers");
+    if (!r.ok) return;
+    const list = await r.json();
+    for (const p of list) {
+      const card = document.querySelector(`.plat-card[data-key="${p.key}"]`);
+      if (!card) continue;
+      const el = card.querySelector(".plat-login");
+      if (!el) continue;
+      const oldState = el.dataset.state;
+      const newState = badgeState(p);
+      if (oldState !== newState) {
+        el.dataset.state = newState;
+        el.innerHTML = loginBadge(p);
+        const resetBtn = el.querySelector(".reset-login-btn");
+        if (resetBtn) resetBtn.onclick = () => resetLogin(p.key);
+        const checkBtn = el.querySelector(".check-login-btn");
+        if (checkBtn) checkBtn.onclick = () => checkLogin(p.key, p.name, checkBtn);
+        renderActions(card, p);  // 登录态变化时同步刷新动作按钮
+        if (newState === "in" && oldState !== "in") {
+          showToast(p.name + " 登录成功", "success");  // 后台检测/确认的即时反馈
+        }
+      }
+    }
+  } catch (e) { /* 静默 */ }
+}
+
+// 清除某平台的登录标记
+async function resetLogin(key) {
+  try {
+    const r = await fetch("/api/login/reset?key=" + encodeURIComponent(key), { method: "POST" });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || ("HTTP " + r.status));
+    await loadProviders();
+  } catch (err) {
+    showToast("清除登录标记失败: " + err.message, "error");
+  }
+}
+
+// ---------- 测试(结果只进日志,卡片不展示) ----------
+function setBusy(btn, busy, label) {
+  if (!btn) return;
+  // 忙态用「测试中」不带省略号:与转圈合计约85px,3按钮卡片压缩后(≈99px)也放得下
+  if (busy) { btn.disabled = true; btn.innerHTML = '<span class="spin"></span>测试中'; }
+  else { btn.disabled = false; btn.textContent = label; }
+}
+
+async function testOne(key, name, btn) {
+  const q = $("testQuestion").value.trim() || "用一句话回答:1+1等于几?";
+  showToast("测试中(" + name + ")…结果请看日志");
+  setBusy(btn, true, "测试对话");
+  try {
+    const r = await fetch("/api/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ platform: key, prompt: q }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || ("HTTP " + r.status));
+    showToast("测试成功(" + name + "),详情见日志", "success");
+  } catch (err) {
+    showToast("测试失败: " + err.message + "(详情见日志)", "error");
+  } finally {
+    setBusy(btn, false, "测试对话");
+    await loadLogs();
+    await loadProviders();  // 测试成功可能自动标记已验证,刷新徽章
+  }
+}
+
+async function testImage(key, name, btn) {
+  const prompt = $("testQuestion").value.trim() || "一只戴着宇航员头盔的橘猫，高清";
+  showToast("测试生图中(" + name + ")…结果请看日志");
+  setBusy(btn, true, "测试生图");
+  try {
+    const r = await fetch("/api/test/image", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ platform: key, prompt: prompt }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || ("HTTP " + r.status));
+    showToast("测试生图成功(" + name + "),图片链接见日志", "success");
+  } catch (err) {
+    showToast("测试生图失败: " + err.message + "(详情见日志)", "error");
+  } finally {
+    setBusy(btn, false, "测试生图");
+    await loadLogs();
+    await loadProviders();  // 测试成功可能自动标记已验证,刷新徽章
+  }
+}
+
+$("testAllBtn").onclick = async () => {
+  const q = $("testQuestion").value.trim() || "用一句话回答:1+1等于几?";
+  // 只测「已登录且已验证」的平台,跳过未登录/待确认/未验证
+  const targets = providers.filter((p) => p.verified && p.logged_in);
+  if (!targets.length) {
+    showToast("没有已登录且已验证的平台可测试,请先登录并确认", "error");
+    return;
+  }
+  setBusy($("testAllBtn"), true, "测试全部");
+  for (const p of targets) {
+    try {
+      await fetch("/api/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ platform: p.key, prompt: q }),
+      });
+    } catch (e) { /* 单平台失败继续 */ }
+  }
+  setBusy($("testAllBtn"), false, "测试全部平台");
+  showToast("已测试: " + targets.map((p) => p.name).join("、"), "success");
+  await loadLogs();
+};
+
+// ---------- 全局设置 ----------
+const BROWSER_LABELS = { chromium: "内置 Chromium", msedge: "系统 Edge" };
+
+async function loadSettings() {
+  try {
+    const r = await fetch("/api/settings");
+    if (!r.ok) return;
+    const data = await r.json();
+    $("headlessToggle").checked = !!data.headless;
+    const sel = $("browserSelect");
+    sel.innerHTML = (data.available_browsers || []).map((b) =>
+      `<option value="${b}" ${b === data.browser ? "selected" : ""}>${BROWSER_LABELS[b] || b}</option>`
+    ).join("");
+  } catch (e) { /* 静默 */ }
+}
+
+$("headlessToggle").onchange = async () => {
+  try {
+    await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ headless: $("headlessToggle").checked }),
+    });
+  } catch (e) { /* 静默 */ }
+};
+
+$("browserSelect").onchange = async () => {
+  const val = $("browserSelect").value;
+  try {
+    const r = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ browser: val }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || ("HTTP " + r.status));
+    showToast("浏览器已切换为 " + (BROWSER_LABELS[val] || val) + ",部分平台可能需要重新登录", "success");
+  } catch (e) {
+    showToast("切换浏览器失败: " + e.message, "error");
+  }
+};
+
+// ---------- MCP 接入配置 ----------
+async function loadSetupInfo() {
+  try {
+    const r = await fetch("/api/info");
+    if (!r.ok) return;
+    const info = await r.json();
+    // 统一用 127.0.0.1:localhost 可能解析到 ::1(IPv6)而服务只监听 IPv4,导致连不上
+    const origin = window.location.origin.replace("//localhost:", "//127.0.0.1:");
+    const http = { mcpServers: { webllmrelay: { url: origin + "/mcp" } } };
+    const stdio = { mcpServers: { webllmrelay: { command: info.python_path, args: ["server.py"], cwd: info.project_root } } };
+    $("httpCfg").textContent = JSON.stringify(http, null, 2);
+    $("stdioCfg").textContent = JSON.stringify(stdio, null, 2);
+    // 平台取值 chips(动态取,保持准确)
+    const pr = await fetch("/api/providers");
+    if (pr.ok) {
+      const list = await pr.json();
+      $("platformChips").innerHTML = list.map((p) =>
+        `<span class="pchip">${escapeHtml(p.key)}</span>`
+      ).join("");
+    }
+  } catch (e) { /* 静默 */ }
+}
+
+function copyText(id) {
+  const el = $(id);
+  if (!el) return;
+  navigator.clipboard.writeText(el.textContent).then(
+    () => showToast("已复制到剪贴板", "success"),
+    () => showToast("复制失败", "error")
+  );
+}
+
+// ---------- MCP 接入弹窗 ----------
+function openSetup() { loadSetupInfo(); $("setupModal").classList.add("open"); }
+function closeSetup() { $("setupModal").classList.remove("open"); }
+$("setupBtn").onclick = openSetup;
+$("setupClose").onclick = closeSetup;
+$("setupModal").addEventListener("click", (e) => { if (e.target === $("setupModal")) closeSetup(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeSetup(); });
+
+// ---------- 删除浏览器数据(二次确认) ----------
+function openConfirm() { $("confirmModal").classList.add("open"); }
+function closeConfirm() { $("confirmModal").classList.remove("open"); }
+$("clearDataBtn").onclick = openConfirm;
+$("confirmClose").onclick = closeConfirm;
+$("confirmCancel").onclick = closeConfirm;
+$("confirmModal").addEventListener("click", (e) => { if (e.target === $("confirmModal")) closeConfirm(); });
+
+$("confirmOk").onclick = async () => {
+  $("confirmOk").disabled = true;
+  $("confirmOk").textContent = "删除中…";
+  try {
+    const r = await fetch("/api/browser/clear", { method: "POST" });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || ("HTTP " + r.status));
+    closeConfirm();
+    showToast("浏览器数据已清除,所有平台需重新登录", "success");
+    await loadProviders();
+    await loadLogs();
+  } catch (err) {
+    showToast("清除失败: " + err.message, "error");
+  } finally {
+    $("confirmOk").disabled = false;
+    $("confirmOk").textContent = "确认删除";
+  }
+};
+
+// ---------- 初始化 ----------
+loadProviders();
+loadLogs();
+loadSettings();
+setInterval(() => { loadLogs(); refreshLoginBadges(); }, 5000);
+</script>
+</body>
+</html>
