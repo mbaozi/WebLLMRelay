@@ -83,6 +83,17 @@ webllmrelay/
 ## 需求边界
 
 - **单模型调用**:智能体自己决定问哪个模型,不做"多模型对比"。
-- **回答格式**:网页返回啥就是啥,不做格式化处理。
+- **回答格式**:网页返回啥就是啥,不做转换和处理。
 - **登录**:由用户手动完成(WebUI「网页登陆」打开浏览器窗口);登录状态基于**每平台登录指示元素**真实检测,在登录窗口关闭后自动检测、卡片「检测」按钮手动检测。
-- **浏览器**:Release版本默认内置 Chromium(随应用打包,免系统依赖),WebUI 设置卡可切换为系统 Edge,**两种浏览器的登录数据相互独立**。默认可见运行,可开启「智能体调用时隐藏浏览器」静默。
+- **浏览器**:Release版本默认不包含内置 Chromium,WebUI 设置卡可选择为系统 Edge,需要内置 Chromium,可以按照前面步骤下载,**两种浏览器的登录数据相互独立**。默认可见运行,可开启「智能体调用时隐藏浏览器」静默。
+
+## 许可证
+
+本项目采用 GNU Affero General Public License v3.0 许可证。详见 [LICENSE](LICENSE) 文件。
+
+## 联系方式
+
+- GitHub: [https://github.com/mbaozi/BiliMate](https://github.com/mbaozi/BiliMate)
+- 个人主页: [萌包子的个人主页](https://mbaozi.cn)
+- bilibili: [是萌包子吖](https://space.bilibili.com/3546855325567315)
+
