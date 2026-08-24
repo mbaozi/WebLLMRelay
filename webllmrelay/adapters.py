@@ -12,20 +12,32 @@
 
 from __future__ import annotations
 
+import random
 import re
 import time
 
 from playwright.sync_api import Locator, Page
 
+from webllmrelay.activity_log import log as log_activity
 from webllmrelay.config import DEFAULT_TIMEOUT_MS, ProviderSpec
+
+
+class CaptchaDetected(RuntimeError):
+    """检测到安全验证,且当前为隐藏浏览器(headless)模式,无法手动通过。"""
+
+
+class CaptchaTimeout(RuntimeError):
+    """可见模式下检测到安全验证,但用户未在时限内完成。"""
 
 
 class PlatformAdapter:
     """平台适配接口:顶层流程 + 可覆写钩子。"""
 
-    def __init__(self, page: Page, spec: ProviderSpec) -> None:
+    def __init__(self, page: Page, spec: ProviderSpec, headless: bool | None = None) -> None:
         self.page = page
         self.spec = spec
+        # 真实 headless 模式(由 _session 传入);None 时退回 UA 判断
+        self.headless = headless
 
     # -- 会话续接(conversation_id = 平台侧会话 id,默认按 URL 实现) ----
 
@@ -96,7 +108,11 @@ class PlatformAdapter:
         else:
             self.new_chat()
         if self.spec.genimage_prefix:
-            prompt = f"{self.spec.genimage_prefix}{prompt}"
+            # 防止重复:若调用方已自带「生成图片」类前缀,不再叠加
+            normalized = re.sub(r"[:：]", "", prompt.strip())
+            prefix_norm = re.sub(r"[:：]", "", self.spec.genimage_prefix.strip())
+            if not normalized.startswith(prefix_norm):
+                prompt = f"{self.spec.genimage_prefix}{prompt}"
         self.send(prompt)
         images = self.wait_images(timeout)
         cid = conversation_id or self.current_conversation_id()
@@ -135,6 +151,25 @@ class CssAdapter(PlatformAdapter):
     POLL_INTERVAL = 2.0  # 完成判定轮询间隔(秒)
     STABLE_ROUNDS = 1  # 生成信号消失后需连续稳定的轮数
     FALLBACK_STABLE = 6  # 兜底:从未观测到生成信号时,文本稳定轮数(12s)
+
+    # -- 拟人化输入 ---------------------------------------------------
+    TYPING_MAX_LEN = 40  # 短于此长度逐字符输入,超过则 fill(模拟粘贴)
+    TYPING_DELAY_MIN = 30  # 逐字符输入延迟下限(毫秒)
+    TYPING_DELAY_MAX = 80  # 逐字符输入延迟上限(毫秒)
+
+    # -- 安全验证检测 -------------------------------------------------
+    CAPTCHA_SELECTORS = (
+        'iframe[src*="captcha" i]',
+        'iframe[src*="verify" i]',
+        'iframe[src*="geetest" i]',
+        '[class*="captcha" i]',
+        'text=安全验证',
+        'text=拖动滑块',
+        'text=请完成验证',
+        'text=完成验证',
+    )
+    CAPTCHA_EXTRA_WAIT = 60  # 检测到验证码后,每次额外延长等待的秒数(供人工处理)
+    CAPTCHA_MANUAL_TIMEOUT = 120  # 可见模式下,给用户手动过验证码的最长时限(秒)
 
     # -- 输入框 ------------------------------------------------------
 
@@ -189,13 +224,26 @@ class CssAdapter(PlatformAdapter):
             pass
 
     def send(self, text: str) -> None:
-        """填框并发送(有 send_selector 则点击,否则回车)。"""
+        """填框并发送(有 send_selector 则点击,否则回车)。
+
+        短文本逐字符输入 + 随机延迟(拟人,降低验证码触发);长文本用 fill(模拟粘贴)。
+        """
         box = self.pick_input()
         if box is None:
             raise RuntimeError("未找到聊天输入框(请确认已登录 / 页面已就绪)")
         box.click()
-        box.fill(text)
-        self.page.wait_for_timeout(500)
+        if len(text) <= self.TYPING_MAX_LEN:
+            # 逐字符输入,模拟真人打字
+            try:
+                box.press_sequentially(
+                    text,
+                    delay=random.randint(self.TYPING_DELAY_MIN, self.TYPING_DELAY_MAX),
+                )
+            except Exception:  # noqa: BLE001 - 逐字符失败回退到 fill
+                box.fill(text)
+        else:
+            box.fill(text)
+        self.page.wait_for_timeout(random.randint(300, 700))  # 发送前短暂停顿
         if self.spec.send_selector:
             self.page.locator(self.spec.send_selector).first.click()
         else:
@@ -209,6 +257,36 @@ class CssAdapter(PlatformAdapter):
             return self.page.locator(self.spec.generating_selector).count() > 0
         except Exception:  # noqa: BLE001 - 检测失败按仍在生成处理
             return True
+
+    def detect_captcha(self) -> bool:
+        """检测页面是否出现安全验证(验证码 / 滑块 / 点选等)。
+
+        只检测**可见**元素:验证码通过后组件通常只是隐藏(display:none)
+        而非从 DOM 移除,若按"存在"计数会一直误报,导致"验证已过但判定失败"。
+        """
+        for sel in self.CAPTCHA_SELECTORS:
+            try:
+                loc = self.page.locator(sel)
+                for i in range(min(loc.count(), 3)):  # 最多检查前 3 个匹配
+                    if loc.nth(i).is_visible():
+                        return True
+            except Exception:  # noqa: BLE001 - 单个选择器检测失败忽略
+                pass
+        return False
+
+    def _is_headless(self) -> bool:
+        """判断当前是否 headless:优先用调用方传入的真实模式。
+
+        UA 判断不可靠:内置浏览器为防指纹会把 headless 也伪装成普通 Chrome UA
+        (见 browser.py 的 user_agent 覆盖),UA 里根本没有 HeadlessChrome 标记。
+        因此真实模式由 _session 显式传入,UA 判断只作兜底。
+        """
+        if self.headless is not None:
+            return self.headless
+        try:
+            return "HeadlessChrome" in self.page.evaluate("navigator.userAgent")
+        except Exception:  # noqa: BLE001
+            return False
 
     # -- 文本提取 ----------------------------------------------------
 
@@ -301,8 +379,25 @@ class CssAdapter(PlatformAdapter):
         last = ""
         stable = 0
         seen_generating = False
+        captcha_seen_at = None
         while time.monotonic() < deadline:
             time.sleep(self.POLL_INTERVAL)
+            # 安全验证:headless 则抛异常交给上层重试;可见则等用户手动完成
+            if self.detect_captcha():
+                if self._is_headless():
+                    raise CaptchaDetected(f"{self.spec.name} 触发安全验证")
+                if captcha_seen_at is None:
+                    captcha_seen_at = time.monotonic()
+                    log_activity(
+                        "call", self.spec.name,
+                        "检测到安全验证,请在浏览器窗口手动完成,完成后自动继续",
+                    )
+                elif time.monotonic() - captcha_seen_at > self.CAPTCHA_MANUAL_TIMEOUT:
+                    raise CaptchaTimeout(
+                        f"{self.spec.name} 触发安全验证,用户未在时限内完成"
+                    )
+                deadline = max(deadline, time.monotonic() + self.CAPTCHA_EXTRA_WAIT)
+                continue
             if self.is_generating():
                 seen_generating = True
             text = self.message_list_text().strip()
@@ -343,8 +438,25 @@ class CssAdapter(PlatformAdapter):
         """等待图片出现且生成结束。"""
         deadline = time.monotonic() + timeout
         imgs: list[str] = []
+        captcha_seen_at = None
         while time.monotonic() < deadline:
             time.sleep(self.POLL_INTERVAL)
+            # 安全验证:headless 则抛异常交给上层重试;可见则等用户手动完成
+            if self.detect_captcha():
+                if self._is_headless():
+                    raise CaptchaDetected(f"{self.spec.name} 触发安全验证")
+                if captcha_seen_at is None:
+                    captcha_seen_at = time.monotonic()
+                    log_activity(
+                        "call", self.spec.name,
+                        "检测到安全验证,请在浏览器窗口手动完成,完成后自动继续",
+                    )
+                elif time.monotonic() - captcha_seen_at > self.CAPTCHA_MANUAL_TIMEOUT:
+                    raise CaptchaTimeout(
+                        f"{self.spec.name} 触发安全验证,用户未在时限内完成"
+                    )
+                deadline = max(deadline, time.monotonic() + self.CAPTCHA_EXTRA_WAIT)
+                continue
             imgs = self.get_images()
             if imgs and not self.is_generating():
                 break
@@ -359,7 +471,12 @@ class CssAdapter(PlatformAdapter):
 _ADAPTERS: dict[str, type[PlatformAdapter]] = {}
 
 
-def get_adapter(page: Page, spec: ProviderSpec, key: str) -> PlatformAdapter:
-    """按平台 key 返回适配器;未注册则用默认 CssAdapter。"""
+def get_adapter(
+    page: Page, spec: ProviderSpec, key: str, headless: bool | None = None
+) -> PlatformAdapter:
+    """按平台 key 返回适配器;未注册则用默认 CssAdapter。
+
+    headless 为真实模式(由 _session 传入);None 时适配器退回 UA 判断。
+    """
     cls = _ADAPTERS.get(key, CssAdapter)
-    return cls(page, spec)
+    return cls(page, spec, headless)

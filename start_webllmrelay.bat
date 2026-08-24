@@ -27,7 +27,8 @@ if %errorlevel%==0 (
 )
 
 echo Starting WebLLMRelay WebUI (%URL%) ...
-echo Close this window to stop the service.
+echo Keep this window open while the service is running.
+echo Closing this window will stop the service.
 
 rem open page after 3s (let server boot), via detached subprocess
 start "" /min powershell -NoProfile -WindowStyle Hidden -Command "Start-Sleep -Seconds 3; Start-Process '%URL%'"

@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from contextlib import contextmanager
 from typing import Iterator, Optional
 
@@ -23,6 +24,34 @@ from webllmrelay.config import (
     get_user_data_dir,
 )
 from webllmrelay.lock import ProfileLock
+
+# 浏览器 profile 锁的等待超时(秒):被其他会话占用时排队等待,
+# 避免并发 MCP 任务直接失败;超时仍未拿到才报错。
+PROFILE_LOCK_TIMEOUT = 60.0
+
+# 反检测:伪装 headless 为正常 Chrome。豆包等站点会检测 UA 含 HeadlessChrome、
+# navigator.plugins 为空、window.chrome 缺失等 headless 特征,拒绝登录态。
+# 统一注入(可见/隐藏都伪装,降低被风控的概率)。
+STEALTH_JS = r"""
+// 掩盖自动化指纹,伪装成正常 Chrome
+Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+if (!window.chrome) {
+  const _chrome = {
+    runtime: {},
+    loadTimes: function(){},
+    csi: function(){ return {startE:0, startL:0, endE:0, onloadT:0, pageT:0, firstPaint:0, firstContentfulPaint:0, firstMeaningfulPaint:0}; },
+  };
+  Object.defineProperty(window, 'chrome', {get: () => _chrome});
+}
+Object.defineProperty(navigator, 'plugins', {get: () => {
+  const _names = ['PDF Viewer','Chrome PDF Viewer','Chromium PDF Viewer','Microsoft Edge PDF Viewer','WebKit built-in PDF'];
+  const _arr = _names.map((n) => ({name:n, filename:n, description:n, length:1, item:()=>null, namedItem:()=>null}));
+  _arr.item = (i) => _arr[i] || null;
+  _arr.namedItem = (n) => _arr.find((p) => p.name === n) || null;
+  return _arr;
+}});
+Object.defineProperty(navigator, 'languages', {get: () => ['zh-CN','zh']});
+"""
 
 
 class BrowserManager:
@@ -37,7 +66,7 @@ class BrowserManager:
         self._browser: Optional[Browser] = None
         self._context: Optional[BrowserContext] = None
         self._headless: Optional[bool] = None
-        # profile 目录按当前浏览器隔离(chromium/msedge 各自独立登录态)
+        # profile 目录初始值(运行中切换浏览器后由 _launch 每次重读刷新)
         self._user_data_dir = get_user_data_dir()
         self._lock: Optional[ProfileLock] = None
 
@@ -66,26 +95,67 @@ class BrowserManager:
         mode = get_headless_setting() if headless is None else headless
         self._launch(mode)
 
+    @staticmethod
+    def _kill_stale_profile_processes(user_data_dir: str) -> None:
+        """清理占用该 profile 的残留浏览器进程。
+
+        前提:已拿到 ProfileLock(证明没有活跃会话)。此时若仍检测到
+        浏览器进程的 command line 指向该 profile,一定是异常退出残留的
+        僵尸进程(它们会占住 profile,导致新启动的 Chromium "复用现有
+        会话"而退出)。清理后 profile 才能被新会话正常使用。
+        """
+        try:
+            # 找所有命令行里包含该 profile 路径的 chrome/msedge 进程
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 f"Get-CimInstance Win32_Process | Where-Object {{ "
+                 f"($_.Name -like 'chrome*' -or $_.Name -like 'msedge*') "
+                 f"-and $_.CommandLine -like '*{user_data_dir}*' }} | "
+                 f"Select-Object -ExpandProperty ProcessId"],
+                capture_output=True, text=True, timeout=10,
+            )
+            pids = [l.strip() for l in out.stdout.splitlines() if l.strip().isdigit()]
+            if pids:
+                # 结束这些残留进程(再确认一次仍是 chrome/msedge,防误杀)
+                subprocess.run(
+                    ["powershell", "-NoProfile", "-Command",
+                     f"Stop-Process -Id {','.join(pids)} -Force -ErrorAction SilentlyContinue"],
+                    capture_output=True, timeout=10,
+                )
+        except Exception:  # noqa: BLE001 - 清理失败不阻塞启动
+            pass
+
     def _launch(self, headless: bool) -> None:
         """拿锁 + 启动持久化上下文;失败时释放锁。"""
-        # 先获取 profile 锁;登录窗口/其他会话占用时立即失败
-        self._lock = ProfileLock(self._user_data_dir + ".lock")
+        # 每次启动按当前浏览器设置重读 profile 目录:切换浏览器后,
+        # __init__ 缓存的旧目录必须刷新,否则会"新内核 + 旧 profile"。
+        self._user_data_dir = get_user_data_dir()
+        # 先获取 profile 锁:被其他会话占用时排队等待(不立即失败)
+        self._lock = ProfileLock(self._user_data_dir + ".lock", timeout=PROFILE_LOCK_TIMEOUT)
         self._lock.acquire()
+        # 拿到锁后,清理占用该 profile 的残留浏览器进程(异常退出残留的僵尸进程)
+        self._kill_stale_profile_processes(self._user_data_dir)
         try:
             self._pw = sync_playwright().start()
+            # 按设置选浏览器内核:
+            # - msedge = 系统 Edge(完整内核)
+            # - chromium = 内置 Chromium 的完整版(channel="chromium"),
+            #   避免 Playwright 默认的 headless shell(精简版,指纹破绽多)
+            channel = "msedge" if get_browser_setting() == "msedge" else "chromium"
             self._context = self._pw.chromium.launch_persistent_context(
                 user_data_dir=self._user_data_dir,
-                # 按设置选浏览器:chromium = 内置(无 channel);msedge = 系统 Edge
-                channel=("msedge" if get_browser_setting() == "msedge" else None),
+                channel=channel,
                 headless=headless,
                 handle_sigint=False,
                 handle_sigterm=False,
                 args=list(BROWSER_ARGS),  # 隐藏自动化特征,降低验证码拦截
+                # 伪装 UA:headless 默认是 HeadlessChrome/xxx,会暴露自动化
+                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                           "AppleWebKit/537.36 (KHTML, like Gecko) "
+                           "Chrome/151.0.0.0 Safari/537.36",
             )
-            # 掩盖 navigator.webdriver,进一步规避反爬检测
-            self._context.add_init_script(
-                "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
-            )
+            # 反检测指纹伪装(webdriver/plugins/chrome/languages),统一注入
+            self._context.add_init_script(STEALTH_JS)
             self._browser = self._context.browser
             self._headless = headless
         except Exception:

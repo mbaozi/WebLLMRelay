@@ -114,6 +114,8 @@
     border-radius: 9px; font-size: 14px; font-family: inherit; background: #fafbfd;
   }
   .toolbar input:focus { outline: 2px solid #c7d2fe; border-color: var(--primary); background: #fff; }
+  /* 工具栏 primary 按钮固定宽度:busy(测试中…)时宽度不随内容变化 */
+  .toolbar button.primary { width: 120px; }
 
   /* ---------- 按钮 ---------- */
   button {
@@ -191,6 +193,7 @@
   .log-line .t { color: #5b6b86; }
   .log-line .s { color: #8194b3; }
   .log-line .d { color: #c7d2e8; }
+  .log-line .d .log-tag { color: #fbbf24; font-weight: 600; }
   .log-line.login .s { color: #5fb4ff; }
   .log-line.ok .s { color: #4ade80; }
   .log-line.fail .s { color: #f87171; }
@@ -321,16 +324,21 @@
       <label for="browserSelect">浏览器</label>
       <select id="browserSelect"></select>
     </span>
-    <button class="danger-btn" id="clearDataBtn" title="删除浏览器数据并清空所有登录/验证状态">删除浏览器数据</button>
+    <button class="danger-btn" id="clearDataBtn" title="删除当前浏览器的数据与登录/验证状态">删除浏览器数据</button>
   </div>
 </div>
 
 <!-- 测试工具条 -->
 <div class="card">
   <div class="toolbar">
-    <label>测试对话 / 生图:</label>
-    <input id="testQuestion" value="用一句话回答:1+1等于几?" placeholder="输入测试问题或生图提示词">
-    <button type="button" class="primary" id="testAllBtn">测试全部平台</button>
+    <label>测试对话:</label>
+    <input id="testQuestion" value="你好啊，今天怎么样?" placeholder="输入测试问题">
+    <button type="button" class="primary" id="testAllChatBtn">测试全部对话</button>
+  </div>
+  <div class="toolbar" style="margin-top:8px">
+    <label>测试生图:</label>
+    <input id="testImagePrompt" value="一只戴着宇航员头盔的橘猫，高清" placeholder="输入生图提示词">
+    <button type="button" class="primary" id="testAllImageBtn">测试全部生图</button>
   </div>
 </div>
 
@@ -419,8 +427,8 @@
       <button class="ghost" id="confirmClose" style="font-size:16px">✕</button>
     </div>
     <div class="modal-body">
-      <p style="font-size:14px;margin-bottom:8px">确定要删除所有浏览器数据吗?</p>
-      <p class="setup-note">将删除浏览器登录数据,并清除所有平台的<strong>登录状态</strong>与<strong>已验证</strong>标记。删除后所有平台都需要重新登录、重新测试验证。</p>
+      <p style="font-size:14px;margin-bottom:8px">确定要删除当前浏览器的数据吗?</p>
+      <p class="setup-note">将删除当前浏览器(Chromium / 系统 Edge)的登录数据,并清除该浏览器下所有平台的<strong>登录状态</strong>与<strong>已验证</strong>标记。删除后这些平台都需要重新登录、重新测试验证。<strong>另一个浏览器的数据不受影响。</strong></p>
       <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:18px">
         <button id="confirmCancel">取消</button>
         <button class="danger-solid" id="confirmOk">确认删除</button>
@@ -447,6 +455,18 @@ function escapeHtml(s) {
 function linkify(s) {
   // 入参已转义;把 http(s) 链接变成可点击
   return s.replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+}
+
+// 渲染日志 detail:拆分开头「标签: 」和内容,标签高亮、内容普通,视觉区分
+function renderDetail(d) {
+  const m = d.match(/^([^:：]{1,20}[:：]\s?)([\s\S]*)$/);
+  if (!m) {
+    // 无标签(纯内容):整段走 linkify + URL 断行
+    return linkify(escapeHtml(d).replace(/\s+(?=https?:\/\/)/gi, "<br>"));
+  }
+  const label = `<span class="log-tag">${escapeHtml(m[1])}</span>`;
+  const content = linkify(escapeHtml(m[2]).replace(/\s+(?=https?:\/\/)/gi, "<br>"));
+  return label + content;
 }
 
 // ---------- Toast(右上角瞬时提示) ----------
@@ -573,22 +593,34 @@ function renderActions(card, p) {
   box.querySelector(".test-btn").onclick = () => testOne(p.key, p.name, box.querySelector(".test-btn"));
   const iBtn = box.querySelector(".img-btn");
   if (iBtn) iBtn.onclick = () => testImage(p.key, p.name, iBtn);
-  box.querySelector(".login-btn").onclick = () => openPlatform(p.key, p.name);
+  box.querySelector(".login-btn").onclick = () => (loggedIn ? openSite(p.key, p.name) : startLogin(p.key, p.name));
 }
 
-// 用内置浏览器(持久化 profile)打开平台页面,保持登录态。
-// 「网页登陆」与「打开网页」共用:都在内置浏览器中打开目标站点,
-// 复用登录窗口逻辑(带 profile 锁,关闭窗口后自动检测登录)。
-async function openPlatform(key, name) {
-  showToast("正在用内置浏览器打开(" + name + ")…");
+// 登录:用内置浏览器打开登录窗口,关闭后自动检测登录态
+async function startLogin(key, name) {
+  showToast("正在启动登录窗口(" + name + ")…");
   try {
-    const r = await fetch("/api/login/start?key=" + encodeURIComponent(key), { method: "POST" });
+    const r = await fetch("/api/login/start?key=" + encodeURIComponent(key) + "&mode=login", { method: "POST" });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.detail || ("HTTP " + r.status));
-    showToast("已打开(" + name + "),在内置浏览器窗口中操作,完成后关闭窗口即可");
+    showToast("登录窗口已启动(" + name + "),登录完成后关闭窗口即可");
     await loadLogs();
   } catch (err) {
-    showToast("打开失败: " + err.message, "error");
+    showToast("打开登录窗口失败: " + err.message, "error");
+  }
+}
+
+// 打开网页:用内置浏览器打开平台页面(仅查看,关闭后不触发登录检测)
+async function openSite(key, name) {
+  showToast("正在用内置浏览器打开(" + name + ")…");
+  try {
+    const r = await fetch("/api/login/start?key=" + encodeURIComponent(key) + "&mode=open", { method: "POST" });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || ("HTTP " + r.status));
+    showToast("已打开(" + name + "),完成后关闭窗口即可");
+    await loadLogs();
+  } catch (err) {
+    showToast("打开网页失败: " + err.message, "error");
   }
 }
 
@@ -611,9 +643,7 @@ function renderLogs(text) {
     const p = parseLogLine(line);
     if (!p) return `<div class="log-line">${escapeHtml(line)}</div>`;
     const cls = p.s === "login" ? "login" : (p.d.includes("失败") ? "fail" : "ok");
-    // 多个空格分隔的 URL 自动断行,方便查看(生图多张时)
-    // 注意:断行须在 linkify 之前做,否则 URL 已被包进 <a href> 标签,前面不再是空格
-    const detailHtml = linkify(escapeHtml(p.d).replace(/\s+(?=https?:\/\/)/gi, "<br>"));
+    const detailHtml = renderDetail(p.d);
     return `<div class="log-line ${cls}">` +
       `<span class="t">${p.t}</span>` +
       `<span class="sep"> │ </span>` +
@@ -687,7 +717,7 @@ function setBusy(btn, busy, label) {
 }
 
 async function testOne(key, name, btn) {
-  const q = $("testQuestion").value.trim() || "用一句话回答:1+1等于几?";
+  const q = $("testQuestion").value.trim() || "你好啊，今天怎么样?";
   showToast("测试中(" + name + ")…结果请看日志");
   setBusy(btn, true, "测试对话");
   try {
@@ -709,7 +739,7 @@ async function testOne(key, name, btn) {
 }
 
 async function testImage(key, name, btn) {
-  const prompt = $("testQuestion").value.trim() || "一只戴着宇航员头盔的橘猫，高清";
+  const prompt = $("testImagePrompt").value.trim() || "一只戴着宇航员头盔的橘猫，高清";
   showToast("测试生图中(" + name + ")…结果请看日志");
   setBusy(btn, true, "测试生图");
   try {
@@ -730,28 +760,43 @@ async function testImage(key, name, btn) {
   }
 }
 
-$("testAllBtn").onclick = async () => {
-  const q = $("testQuestion").value.trim() || "用一句话回答:1+1等于几?";
-  // 只测「已登录且已验证」的平台,跳过未登录/待确认/未验证
-  const targets = providers.filter((p) => p.verified && p.logged_in);
+// 可测试的平台(已登录+已验证);生图还需支持生图
+function testableTargets(needImage) {
+  return providers.filter((p) =>
+    p.verified && p.logged_in && (!needImage || p.supports_image)
+  );
+}
+
+async function testAll(kind, btn, label, prompt, needImage) {
+  const targets = testableTargets(needImage);
   if (!targets.length) {
-    showToast("没有已登录且已验证的平台可测试,请先登录并确认", "error");
+    showToast("没有可" + label + "的平台,请先登录并确认", "error");
     return;
   }
-  setBusy($("testAllBtn"), true, "测试全部");
+  setBusy(btn, true, label);
   for (const p of targets) {
     try {
-      await fetch("/api/test", {
+      const url = kind === "image" ? "/api/test/image" : "/api/test";
+      await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ platform: p.key, prompt: q }),
+        body: JSON.stringify({ platform: p.key, prompt: prompt }),
       });
     } catch (e) { /* 单平台失败继续 */ }
   }
-  setBusy($("testAllBtn"), false, "测试全部平台");
-  showToast("已测试: " + targets.map((p) => p.name).join("、"), "success");
+  setBusy(btn, false, label);
+  showToast("已" + label + ": " + targets.map((p) => p.name).join("、"), "success");
   await loadLogs();
-};
+}
+
+$("testAllChatBtn").onclick = () => testAll(
+  "chat", $("testAllChatBtn"), "测试全部对话",
+  $("testQuestion").value.trim() || "你好啊，今天怎么样?", false
+);
+$("testAllImageBtn").onclick = () => testAll(
+  "image", $("testAllImageBtn"), "测试全部生图",
+  $("testImagePrompt").value.trim() || "一只戴着宇航员头盔的橘猫，高清", true
+);
 
 // ---------- 全局设置 ----------
 const BROWSER_LABELS = { chromium: "内置 Chromium", msedge: "系统 Edge" };
@@ -789,7 +834,7 @@ $("browserSelect").onchange = async () => {
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.detail || ("HTTP " + r.status));
-    showToast("浏览器已切换为 " + (BROWSER_LABELS[val] || val) + ",部分平台可能需要重新登录", "success");
+    showToast("浏览器已切换为 " + (BROWSER_LABELS[val] || val) + ",不同浏览器数据不共享,需重新登录", "success");
   } catch (e) {
     showToast("切换浏览器失败: " + e.message, "error");
   }
@@ -851,7 +896,7 @@ $("confirmOk").onclick = async () => {
     const data = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(data.detail || ("HTTP " + r.status));
     closeConfirm();
-    showToast("浏览器数据已清除,所有平台需重新登录", "success");
+    showToast("当前浏览器数据已清除,该浏览器下平台需重新登录", "success");
     await loadProviders();
     await loadLogs();
   } catch (err) {

@@ -4,7 +4,7 @@
 
 ## 快速开始
 
-> 环境要求:**Python 3.10 + **
+> 环境要求:**Python 3.10 及以上**(依赖 `mcp`/`playwright`/`fastapi` 均要求 3.10+),并确保 `python` 命令可用。
 
 1. **安装依赖**
    
@@ -12,7 +12,7 @@
    python -m pip install -r requirements.txt
    ```
    
-2. **下载内置浏览器**(必须下载到项目 `browsers/` 目录,应用只认这个位置)
+2. **(可选)下载内置 Chromium**——想用内置浏览器才需要;不下载则直接用系统 Edge(Windows 自带,WebUI 设置卡可切换)
    ```
    set PLAYWRIGHT_BROWSERS_PATH=D:\path\to\WebLLMRelay\browsers
    python -m playwright install chromium
@@ -21,7 +21,7 @@
 
 3. **启动服务**:`start_webllmrelay.bat`(已运行会自动打开页面;未运行会启动服务并打开页面),或 `python -m webllmrelay.webui_server --port 8787`
 
-4. **登录平台**:在 WebUI 中对目标平台点「网页登陆」→ 内置浏览器窗口登录 → 关闭窗口,登录态自动检测并保存
+4. **登录平台**:在 WebUI 中对目标平台点「网页登陆」→ 浏览器窗口登录 → 关闭窗口,登录态自动检测并保存
 
 5. **验证平台**:点「测试对话」验证文本问答,点「测试生图」验证生图(成功后自动标记该平台为已验证)
 
@@ -38,23 +38,24 @@
 
 | 参数 | 说明 |
 |---|---|
-| `platform` | `doubao` / `deepseek` / `kimi` / `qwen` / `zhipu` / `yuanbao` |
+| `platform` | `doubao` / `deepseek` / `kimi` / `qwen` / `zhipu` / `yuanbao`,或 `auto`(自动挑选一个可用的平台) |
 | `prompt` | 问题或任务(提问、写作、总结、翻译、写代码等) |
 | `conversation_id` | 可选;留空 = 新会话,传入 = 续聊(保留上下文) |
 
-返回 `{"answer", "conversation_id"}`。
+返回 `{"answer", "conversation_id", "platform"}`(`platform` 标明实际使用的平台)。
 
 ### `ask_web_llm_image` — 生图
 
 | 参数 | 说明 |
 |---|---|
-| `platform` | `doubao` / `qwen` / `zhipu` / `yuanbao` 支持生图(deepseek / kimi 暂不支持) |
+| `platform` | `doubao` / `qwen` / `zhipu` / `yuanbao` 支持生图(deepseek / kimi 暂不支持),或 `auto`(自动挑选一个支持生图且可用的平台) |
 | `prompt` | 图片描述提示词 |
 | `conversation_id` | 可选;传了可基于原图续调 |
 
-返回 `{"images": [{"url", "path"}], "conversation_id"}`:
+返回 `{"images": [{"url", "path"}], "conversation_id", "platform"}`:
 - `url`:本机服务提供的图片地址,可直接下载 / 展示 / 打开;
-- `path`:图片在本地磁盘的绝对路径,智能体可本地直接读取。
+- `path`:图片在本地磁盘的绝对路径,智能体可本地直接读取;
+- `platform`:实际使用的平台。
 
 > 图片由 MCP 在浏览器会话内自动下载到 `generated_images/`(原图防盗链已在内部处理),缓存超过 100 张自动清理最旧的。
 
@@ -85,7 +86,7 @@ webllmrelay/
 - **单模型调用**:智能体自己决定问哪个模型,不做"多模型对比"。
 - **回答格式**:网页返回啥就是啥,不做转换和处理。
 - **登录**:由用户手动完成(WebUI「网页登陆」打开浏览器窗口);登录状态基于**每平台登录指示元素**真实检测,在登录窗口关闭后自动检测、卡片「检测」按钮手动检测。
-- **浏览器**:Release版本默认不包含内置 Chromium,WebUI 设置卡可选择为系统 Edge,需要内置 Chromium,可以按照前面步骤下载,**两种浏览器的登录数据相互独立**。默认可见运行,可开启「智能体调用时隐藏浏览器」静默。
+- **浏览器**:项目不随包分发 Chromium(源码与 Release 均不含),需自行下载(见快速开始);不下载则用系统 Edge。WebUI 设置卡可切换浏览器,**两种浏览器的登录数据相互独立**。默认可见运行,可开启「智能体调用时隐藏浏览器」静默。
 
 ## 许可证
 
@@ -93,7 +94,7 @@ webllmrelay/
 
 ## 联系方式
 
-- GitHub: [https://github.com/mbaozi/BiliMate](https://github.com/mbaozi/BiliMate)
+- GitHub: [https://github.com/mbaozi/WebLLMRelay](https://github.com/mbaozi/WebLLMRelay)
 - 个人主页: [萌包子的个人主页](https://mbaozi.cn)
 - bilibili: [是萌包子吖](https://space.bilibili.com/3546855325567315)
 

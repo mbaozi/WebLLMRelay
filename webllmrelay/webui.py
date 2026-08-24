@@ -20,9 +20,9 @@ from pydantic import BaseModel, Field
 from webllmrelay import activity_log, providers as providers_module
 from webllmrelay.config import (
     IMAGE_OUT_DIR,
+    LOGIN_LOG_FILE,
     ProviderSpec,
     available_browsers,
-    clear_all_verified,
     get_browser_setting,
     get_headless_setting,
     get_login_state_store,
@@ -37,7 +37,7 @@ from webllmrelay.config import (
 from webllmrelay.lock import ProfileLockError
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-LOGIN_LOG = PROJECT_ROOT / ".webllmrelay_login.log"
+LOGIN_LOG = LOGIN_LOG_FILE
 STATIC_DIR = Path(__file__).resolve().parent / "webui_static"
 
 
@@ -69,7 +69,11 @@ def _verify_login_in_background(key: str) -> None:
     try:
         providers_module.check_login(key)
     except Exception as exc:  # noqa: BLE001 - 后台检测失败不影响主流程
-        activity_log.log("login", key, f"登录检测失败: {exc}")
+        try:
+            pname = get_provider(key).name
+        except KeyError:
+            pname = key
+        activity_log.log("login", pname, f"登录检测失败: {exc}")
 
 
 class LoginManager:
@@ -85,10 +89,11 @@ class LoginManager:
         self._key: str | None = None
         self._started_at: float | None = None
         self._saved = False    # 本次登录窗口的检测是否已触发
+        self._mode = "login"   # login=登录(关窗后检测登录态) / open=打开网页(关窗不检测)
         # RLock:start() 在持锁时会调用 is_running(),需要可重入锁
         self._lock = threading.RLock()
 
-    def start(self, key: str) -> None:
+    def start(self, key: str, mode: str = "login") -> None:
         """启动登录窗口(独立子进程运行 login_worker)。"""
         with self._lock:
             if self.is_running():
@@ -99,7 +104,7 @@ class LoginManager:
                 )
             log_f = open(LOGIN_LOG, "w", encoding="utf-8")
             proc = subprocess.Popen(
-                [sys.executable, "-m", "webllmrelay.login_worker", key],
+                [sys.executable, "-m", "webllmrelay.login_worker", key, "--mode", mode],
                 cwd=str(PROJECT_ROOT),
                 stdout=log_f,
                 stderr=log_f,
@@ -109,6 +114,7 @@ class LoginManager:
             self._key = key
             self._started_at = time.time()
             self._saved = False
+            self._mode = mode
             # 注意:不在这里打「登录窗口启动」日志——login_worker 子进程启动时
             # 会自己打一条(进程没起来就不打,更准确,且配套「关闭」日志)
 
@@ -125,14 +131,17 @@ class LoginManager:
         with self._lock:
             running = self._proc is not None and self._proc.poll() is None
             if self._proc is not None and not running and not self._saved:
-                if self._key:
+                if self._key and self._mode == "login":
+                    # 登录模式:关窗后检测真实登录态
                     key = self._key
-                    activity_log.log("login", key, "登录窗口已关闭,正在检测登录状态…")
+                    pname = get_provider(key).name if get_provider_key_exists(key) else key
+                    activity_log.log("login", pname, "登录窗口已关闭,正在检测登录状态…")
                     threading.Thread(
                         target=_verify_login_in_background,
                         args=(key,),
                         daemon=True,
                     ).start()
+                # open 模式(打开网页):关窗不检测,避免无谓的开销
                 self._saved = True
             return {
                 "running": running,
@@ -224,10 +233,8 @@ def api_clear_browser_data() -> dict:
     lock_file = Path(get_user_data_dir() + ".lock")
     if lock_file.exists():
         lock_file.unlink(missing_ok=True)
-    # 2. 清空所有登录状态记录
+    # 2. 清空所有登录状态记录(clear() 内部会顺带清空验证标记)
     get_login_state_store().clear()
-    # 3. 清空所有自动验证标记
-    clear_all_verified()
     activity_log.log("system", "browser", "已清除浏览器数据与所有登录/验证状态")
     return {"ok": True}
 
@@ -235,12 +242,17 @@ def api_clear_browser_data() -> dict:
 # -- 登录窗口 ------------------------------------------------------------
 
 @app.post("/api/login/start")
-def api_login_start(key: str) -> dict:
-    """打开指定平台的登录窗口(弹出浏览器,等待人工登录)。"""
+def api_login_start(key: str, mode: str = "login") -> dict:
+    """打开指定平台的浏览器窗口。
+
+    mode=login:登录(关窗后自动检测登录态);mode=open:仅打开网页(关窗不检测)。
+    """
     if not get_provider_key_exists(key):
         raise HTTPException(status_code=404, detail=f"平台 {key!r} 不存在")
-    login_manager.start(key)
-    return {"ok": True, "key": key}
+    if mode not in ("login", "open"):
+        raise HTTPException(status_code=400, detail=f"非法 mode: {mode}")
+    login_manager.start(key, mode=mode)
+    return {"ok": True, "key": key, "mode": mode}
 
 
 @app.post("/api/login/reset")
@@ -250,7 +262,8 @@ def api_login_reset(key: str) -> dict:
         raise HTTPException(status_code=404, detail=f"平台 {key!r} 不存在")
     get_login_state_store().remove(key)
     unmark_verified(key)
-    activity_log.log("login", key, "清除登录,验证已改为未验证")
+    pname = get_provider(key).name if get_provider_key_exists(key) else key
+    activity_log.log("login", pname, "清除登录,验证已改为未验证")
     return {"ok": True, "key": key}
 
 
@@ -294,7 +307,8 @@ def api_test(request: TestRequest) -> dict:
         get_login_state_store().set(request.platform, True, method="test")
         if not was_verified:
             mark_verified(request.platform)
-            activity_log.log("call", request.platform, "测试成功,已自动标记为已验证")
+            activity_log.log("call", get_provider(request.platform).name,
+                             "测试成功,已自动标记为已验证")
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ProfileLockError as exc:
@@ -323,7 +337,8 @@ def api_test_image(request: TestImageRequest) -> dict:
         get_login_state_store().set(request.platform, True, method="test")
         if not was_verified:
             mark_verified(request.platform)
-            activity_log.log("call", request.platform, "测试成功,已自动标记为已验证")
+            activity_log.log("call", get_provider(request.platform).name,
+                             "测试成功,已自动标记为已验证")
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ProfileLockError as exc:

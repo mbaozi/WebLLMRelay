@@ -32,21 +32,31 @@ BROWSER_ARGS: tuple = ("--disable-blink-features=AutomationControlled",)
 # 默认可见浏览器(已验证稳定);以后想静默运行改回 True 即可,
 # 或给单个平台设置 ProviderSpec.headless 覆盖。
 BROWSER_HEADLESS: bool = False
-# 持久化用户目录:用于保存登录态,首次使用需人工在该目录的浏览器里登录
-USER_DATA_DIR: str = str(PROJECT_ROOT / ".webllmrelay_profile")
 # 页面元素等待超时(毫秒)
 DEFAULT_TIMEOUT_MS: int = 30_000
 # 等待回答生成的最长时间(秒)
 ANSWER_WAIT_SECONDS: float = 120.0
 
-# 持久化配置文件(位于项目根目录)
-CONFIG_FILE: str = str(PROJECT_ROOT / "platforms.json")
-
+# ---------- 运行时数据目录(统一收进 data/,与源码分离) ----------
+DATA_DIR: Path = PROJECT_ROOT / "data"
+# 各浏览器 profile 目录(按浏览器隔离,存登录态)
+PROFILES_DIR: Path = DATA_DIR / "profiles"
+USER_DATA_DIR: str = str(PROFILES_DIR / "chromium")    # 内置 Chromium
+USER_DATA_DIR_MSEDGE: str = str(PROFILES_DIR / "msedge")  # 系统 Edge
+# 持久化配置文件
+CONFIG_FILE: str = str(DATA_DIR / "platforms.json")
 # 登录状态持久化文件(与平台配置分离,WebUI/MCP 重启后仍保留)
-LOGIN_STATE_FILE: str = str(PROJECT_ROOT / "login_state.json")
-
+LOGIN_STATE_FILE: str = str(DATA_DIR / "login_state.json")
 # 生图结果落地目录:原图在浏览器会话内下载到本地,经 /generated 静态路由对外
-IMAGE_OUT_DIR: Path = PROJECT_ROOT / "generated_images"
+IMAGE_OUT_DIR: Path = DATA_DIR / "generated_images"
+# 日志目录(活动日志 + 登录窗口日志)
+LOGS_DIR: Path = DATA_DIR / "logs"
+ACTIVITY_LOG_FILE: Path = LOGS_DIR / "activity.log"
+LOGIN_LOG_FILE: Path = LOGS_DIR / "login.log"
+
+# 确保运行时目录结构存在(首次启动自动创建)
+for _d in (DATA_DIR, PROFILES_DIR, LOGS_DIR, IMAGE_OUT_DIR):
+    _d.mkdir(parents=True, exist_ok=True)
 # 本地服务基准地址(webui_server 单端口模式默认端口;改端口需同步)
 IMAGE_BASE_URL: str = "http://127.0.0.1:8787"
 # 本地图片缓存上限,超出按修改时间清理最旧的
@@ -450,11 +460,11 @@ def available_browsers() -> list[str]:
 def get_user_data_dir() -> str:
     """当前浏览器对应的持久化 profile 目录(每个浏览器独立,切换互不影响)。
 
-    chromium → .webllmrelay_profile(默认,兼容现有登录态)
-    msedge   → .webllmrelay_profile_msedge
+    chromium → data/profiles/chromium
+    msedge   → data/profiles/msedge
     """
     if get_browser_setting() == "msedge":
-        return str(PROJECT_ROOT / ".webllmrelay_profile_msedge")
+        return USER_DATA_DIR_MSEDGE
     return USER_DATA_DIR
 
 
@@ -537,8 +547,23 @@ class LoginStateStore:
 
     # -- 写入 --------------------------------------------------------
 
+    def _sync_unmark_verified(self, key: str) -> None:
+        """登录态被清除时,顺带撤掉该平台的已验证标记(未验证)。
+
+        规则:只要把平台标记为未登录/清掉登录,都同步撤掉验证——
+        已验证只代表"适配测过",不代表"现在能登录可用"。
+        不做循环检测,只在写登录态时顺带清。
+        """
+        try:
+            unmark_verified(key)
+        except Exception:  # noqa: BLE001 - 验证标记清理失败不影响登录态写入
+            pass
+
     def set(self, key: str, logged_in: bool, method: str = "auto") -> None:
-        """记录某平台的最新登录状态(写入当前浏览器名下)。"""
+        """记录某平台的最新登录状态(写入当前浏览器名下)。
+
+        标记为未登录时,顺带撤掉该平台的已验证(见 _sync_unmark_verified)。
+        """
         data = self._read_file()
         browser_map = data.setdefault("login_state", {}).setdefault(self._browser(), {})
         browser_map[key] = asdict(LoginState(
@@ -547,20 +572,30 @@ class LoginStateStore:
             method=method,
         ))
         self._write_file(data)
+        if not logged_in:
+            self._sync_unmark_verified(key)
 
     def remove(self, key: str) -> None:
-        """删除某平台的登录状态记录(当前浏览器名下)。"""
+        """删除某平台的登录状态记录(当前浏览器名下),顺带撤掉已验证。"""
         data = self._read_file()
         browser_map = data.get("login_state", {}).get(self._browser(), {})
         if key in browser_map:
             del browser_map[key]
             self._write_file(data)
+            self._sync_unmark_verified(key)
 
     def clear(self) -> None:
-        """清空当前浏览器的全部登录状态记录(清除浏览器数据时调用)。"""
+        """清空当前浏览器的全部登录状态记录(清除浏览器数据时调用)。
+
+        同时清空该浏览器的全部验证标记。
+        """
         data = self._read_file()
         data.setdefault("login_state", {})[self._browser()] = {}
         self._write_file(data)
+        try:
+            clear_all_verified()
+        except Exception:  # noqa: BLE001 - 验证标记清理失败不影响登录态清空
+            pass
 
     # -- 文件 IO -----------------------------------------------------
 

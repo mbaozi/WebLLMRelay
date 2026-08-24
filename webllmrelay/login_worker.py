@@ -44,7 +44,10 @@ def main() -> int:
         description="打开持久化浏览器窗口,供人工登录网页版大模型"
     )
     parser.add_argument("provider", help="平台 key,如 doubao / deepseek / kimi")
+    parser.add_argument("--mode", choices=["login", "open"], default="login",
+                        help="login=登录(关窗后检测登录态) / open=仅打开网页(关窗不检测)")
     args = parser.parse_args()
+    mode = args.mode
 
     try:
         spec = get_provider(args.provider)
@@ -52,7 +55,10 @@ def main() -> int:
         print(f"[login_worker] 错误: {exc}", file=sys.stderr)
         return 2
 
-    log_activity("login", args.provider, "登录窗口启动")
+    if mode == "open":
+        log_activity("login", spec.name, "打开网页")
+    else:
+        log_activity("login", spec.name, "登录窗口启动")
 
     user_data_dir = get_user_data_dir()  # 按当前浏览器隔离的 profile 目录
     print(f"[login_worker] 启动浏览器(profile={user_data_dir})…", file=sys.stderr)
@@ -69,8 +75,8 @@ def main() -> int:
         with sync_playwright() as pw:
             context = pw.chromium.launch_persistent_context(
                 user_data_dir=user_data_dir,
-                # 按设置选浏览器:chromium = 内置(无 channel);msedge = 系统 Edge
-                channel=("msedge" if get_browser_setting() == "msedge" else None),
+                # 按设置选浏览器内核:chromium = 内置完整版;msedge = 系统 Edge
+                channel=("msedge" if get_browser_setting() == "msedge" else "chromium"),
                 # 登录必须可见,不能 headless
                 headless=False,
                 handle_sigint=False,
@@ -103,8 +109,11 @@ def main() -> int:
                 print(f"[login_worker] 跳转 {spec.url} 失败: {exc}", file=sys.stderr)
 
             print(
-                f"[login_worker] 已打开 {spec.name} 登录窗口: {spec.url}\n"
-                f"[login_worker] 请在窗口中完成登录,完成后关闭浏览器窗口即可。",
+                f"[login_worker] 已打开 {spec.name} 窗口: {spec.url}\n"
+                f"[login_worker] "
+                + ("请在窗口中完成登录,完成后关闭浏览器窗口即可。"
+                   if mode == "login"
+                   else "窗口供查看/操作,完成后关闭即可。"),
                 file=sys.stderr,
             )
 
@@ -135,7 +144,7 @@ def main() -> int:
         # 无论如何都要释放 profile 锁
         lock.release()
 
-    log_activity("login", args.provider, "登录窗口关闭")
+    log_activity("login", spec.name, "登录窗口关闭" if mode == "login" else "网页窗口关闭")
     print("[login_worker] 窗口已关闭,登录会话结束。", file=sys.stderr)
     return 0
 

@@ -1,7 +1,7 @@
 """活动日志:记录 登录 / 测试 / MCP 调用 等事件,供 WebUI 日志卡片查看。
 
 WebUI、MCP server、login_worker 分属不同进程,统一以追加方式写入
-项目根目录的 .webllmrelay.log(带时间戳);WebUI 读取尾部展示。
+data/logs/activity.log(带时间戳);WebUI 读取尾部展示。
 并发写由各进程自带的锁保护,单行小写入在文件系统层面足够原子。
 """
 
@@ -11,9 +11,9 @@ import threading
 from datetime import datetime
 from pathlib import Path
 
-from webllmrelay.config import PROJECT_ROOT
+from webllmrelay.config import ACTIVITY_LOG_FILE
 
-LOG_FILE: Path = PROJECT_ROOT / ".webllmrelay.log"
+LOG_FILE: Path = ACTIVITY_LOG_FILE
 MAX_LINES: int = 500  # 超过后裁剪旧行
 
 _lock = threading.Lock()

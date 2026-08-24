@@ -4,22 +4,9 @@
 # 注意:注释必须独立成行,不能跟在模式后面(git 不把行内 # 当注释)
 # =========================================================
 
-# ---------- 运行时数据(每台机器各自生成,不应入库) ----------
-# 持久化浏览器登录态(cookie,每个浏览器独立)
-.webllmrelay_profile/
-.webllmrelay_profile_msedge/
-# 浏览器 profile 互斥锁
-.webllmrelay_profile*.lock
-# 登录状态记录(徽章/MCP 判断)
-login_state.json
-# 平台配置 + 自动验证标记(运行时自动生成)
-platforms.json
-# 活动日志
-.webllmrelay.log
-# 登录窗口子进程日志
-.webllmrelay_login.log
-# 生图输出(有自动清理上限)
-generated_images/
+# ---------- 运行时数据(每台机器各自生成,统一收进 data/,不应入库) ----------
+# 含:浏览器 profile(登录态)、platforms.json、login_state.json、日志、生图输出
+data/
 
 # ---------- 环境 / 构建产物(体积大或机器相关,不入库) ----------
 # 内置 Python venv
@@ -29,6 +16,9 @@ browsers/
 
 # Release 打包目录
 Release/
+
+# 开发文档(内部,不公开)
+DEVELOPMENT.md
 
 # ---------- Python ----------
 __pycache__/

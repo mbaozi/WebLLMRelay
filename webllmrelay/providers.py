@@ -15,7 +15,7 @@ from playwright._impl._errors import TargetClosedError
 from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
 
 from webllmrelay.activity_log import log as log_activity
-from webllmrelay.adapters import get_adapter
+from webllmrelay.adapters import CaptchaDetected, CaptchaTimeout, get_adapter
 from webllmrelay.browser import get_browser_manager
 from webllmrelay.config import (
     DEFAULT_TIMEOUT_MS,
@@ -23,6 +23,7 @@ from webllmrelay.config import (
     IMAGE_MAX_FILES,
     IMAGE_OUT_DIR,
     ProviderSpec,
+    get_headless_setting,
     get_login_state_store,
     get_provider,
     list_provider_specs,
@@ -44,13 +45,37 @@ def list_web_llms() -> list[dict]:
     return out
 
 
+def _effective_headless(spec: ProviderSpec) -> bool:
+    """该平台实际是否 headless(平台覆盖优先,否则用全局设置)。"""
+    return get_headless_setting() if spec.headless is None else spec.headless
+
+
+# headless 下触发验证码的重试次数(关掉浏览器重开)
+CAPTCHA_RETRIES = 2
+
+
 def _session(spec: ProviderSpec, run: Callable) -> T:
-    """开一个会话执行 run(page),浏览器死掉自动重启重试一次。"""
+    """开一个会话执行 run(page, headless)。
+
+    重试策略:
+    - 浏览器死掉 → 关掉重开(每次迭代都重开浏览器)
+    - headless 触发验证码 → 重试 CAPTCHA_RETRIES 次;仍触发则自动切可见模式(仅此次)
+    - 可见模式触发验证码且用户超时未完成 → 报"平台不可用,换平台"
+
+    headless 真实模式随 run 传入,供适配器区分验证码处理方式
+    (headless→重试/可见→等人工),不能靠 UA 判断——UA 已被伪装。
+    """
     manager = get_browser_manager()
+    if _effective_headless(spec):
+        # headless:初始 + CAPTCHA_RETRIES 次重试,最后一次兜底用可见模式
+        modes = [True] * (CAPTCHA_RETRIES + 1) + [False]
+    else:
+        modes = [False]  # 可见:单次
+
     last_exc: Exception | None = None
-    for attempt in (1, 2):
+    for mode in modes:
         try:
-            with manager.session(headless=spec.headless) as ctx:
+            with manager.session(headless=mode) as ctx:
                 page = ctx.new_page()
                 try:
                     page.goto(
@@ -62,55 +87,97 @@ def _session(spec: ProviderSpec, run: Callable) -> T:
                         page.locator(spec.ready_selector).first.wait_for(
                             state="visible", timeout=DEFAULT_TIMEOUT_MS
                         )
-                    return run(page)
+                    return run(page, mode)
                 finally:
                     page.close()
         except PlaywrightTimeoutError as exc:
             raise RuntimeError(
                 f"操作超时(页面加载或元素未按预期出现):{spec.name}"
             ) from exc
+        except CaptchaTimeout as exc:
+            # 可见模式用户超时未完成验证 → 终止,提示换平台
+            raise RuntimeError(
+                f"{spec.name} 当前暂时不可用,请稍后再试或换一个平台"
+            ) from exc
+        except CaptchaDetected:
+            # headless 触发验证码 → 下一次迭代(重试或自动切可见)
+            continue
         except TargetClosedError as exc:
-            # 浏览器进程已死:第一次失败后重启浏览器重试一次
+            # 浏览器进程已死 → 下一次迭代重启浏览器
             last_exc = exc
-            if attempt == 1:
-                continue
-            raise RuntimeError(f"浏览器连接中断,重试后仍失败:{spec.name}") from exc
-    assert last_exc is not None
-    raise RuntimeError(f"浏览器连接中断:{spec.name}") from last_exc
+            continue
+    if last_exc is not None:
+        raise RuntimeError(f"浏览器连接中断,重试后仍失败:{spec.name}") from last_exc
+    # headless 触发验证码、重试+切可见后仍失败(异常都被吞掉走到这里)
+    raise RuntimeError(f"{spec.name} 当前暂时不可用,请稍后再试或换一个平台")
 
 
 def ask_web_llm(
     platform: str, prompt: str, conversation_id: str = ""
 ) -> dict:
-    """向网页版大模型分发文本问题/任务,返回 {"answer", "conversation_id"}。
+    """向网页版大模型分发文本问题/任务,返回 {"answer", "conversation_id", "platform"}。
 
+    platform 指定具体平台;platform="auto" 时自动挑选一个可用的平台执行(兜底)。
     conversation_id 为空:新会话处理并返回会话 id(可用于续聊);
     conversation_id 非空:继续该对话(保留上下文,业务实现待接入)。
     """
-    spec = get_provider(platform)
     if not prompt.strip():
         raise ValueError("prompt 不能为空")
 
-    def run(page):
-        adapter = get_adapter(page, spec, platform)
-        return adapter.ask(prompt, conversation_id=conversation_id)
+    def run_one(key: str, spec):
+        def run(page, headless):
+            # 记录提问(发送时刻),便于日志呈现真实时间线
+            log_activity("call", spec.name, f"问: {prompt[:200]}")
+            adapter = get_adapter(page, spec, key, headless=headless)
+            return adapter.ask(prompt, conversation_id=conversation_id)
 
+        try:
+            answer, cid = _session(spec, run)
+        except Exception as exc:
+            log_activity("call", spec.name, f"文本问答失败: {exc} (问: {prompt[:200]})")
+            _refresh_login_state(key)  # 失败后纠正登录态
+            raise
+        if not answer or not answer.strip():
+            log_activity("call", spec.name, f"文本问答失败: 返回空 (问: {prompt[:200]})")
+            _refresh_login_state(key)
+            raise RuntimeError(f"{spec.name} 当前暂时不可用")
+        # 日志带回答内容
+        log_activity("call", spec.name, f"答: {answer[:500]}")
+        return {"answer": answer, "conversation_id": cid, "platform": key}
+
+    if platform == "auto":
+        # 自动模式:按配置顺序,取已登录+已验证的平台逐个试
+        candidates = [
+            (k, s) for k, s in list_provider_specs().items()
+            if s.verified and get_login_state_store().get(k).logged_in
+        ]
+        if not candidates:
+            raise RuntimeError("所有可用平台均暂时不可用,请稍后再试")
+        for key, spec in candidates:
+            log_activity("call", spec.name, "auto:尝试该平台")
+            try:
+                return run_one(key, spec)
+            except Exception:
+                continue  # 试下一个
+        raise RuntimeError("所有可用平台均暂时不可用,请稍后再试")
+
+    spec = get_provider(platform)
+    return run_one(platform, spec)
+
+
+def _to_png(body: bytes) -> bytes | None:
+    """用 Pillow 把图片字节转成 PNG;失败返回 None(保留原格式)。"""
     try:
-        answer, cid = _session(spec, run)
-    except Exception as exc:
-        log_activity("call", platform, f"文本问答失败: {exc} (问: {prompt[:200]})")
-        raise
-    if not answer or not answer.strip():
-        msg = (
-            f"未能获取到 {spec.name} 的回答(可能未登录或提取失败)。"
-            "请先在 WebUI 中对该平台「去登录」,确认登录态有效后重试。"
-        )
-        log_activity("call", platform, f"文本问答失败: {msg} (问: {prompt[:200]})")
-        raise RuntimeError(msg)
-    # 日志带具体对话内容,便于在 WebUI 查看
-    log_activity("call", platform, f"问: {prompt[:200]}")
-    log_activity("call", platform, f"答: {answer[:500]}")
-    return {"answer": answer, "conversation_id": cid}
+        from io import BytesIO
+
+        from PIL import Image
+
+        img = Image.open(BytesIO(body))
+        buf = BytesIO()
+        img.save(buf, format="PNG")
+        return buf.getvalue()
+    except Exception:  # noqa: BLE001 - 转换失败按原格式处理
+        return None
 
 
 def _save_image(
@@ -135,6 +202,11 @@ def _save_image(
     except Exception:  # noqa: BLE001 - 单张下载失败不阻塞其余
         return None
     ext = "png" if "png" in ct else ("webp" if "webp" in ct else "jpg")
+    # 统一转 PNG:webp/jpg 用 Pillow 转成 png,方便调用方;转换失败则保留原格式
+    if ext != "png":
+        png = _to_png(body)
+        if png is not None:
+            body, ext = png, "png"
     name = f"{conv or 'img'}_{index}.{ext}"
     IMAGE_OUT_DIR.mkdir(parents=True, exist_ok=True)
     path = IMAGE_OUT_DIR / name
@@ -166,45 +238,70 @@ def _trim_old_images() -> None:
 def ask_web_llm_image(
     platform: str, prompt: str, conversation_id: str = ""
 ) -> dict:
-    """让指定网页版大模型生成图片,返回 {"images": [{"url","path"}...], "conversation_id": "..."}。
+    """让指定网页版大模型生成图片,返回 {"images": [...], "conversation_id": "...", "platform": "..."}。
 
+    platform 指定具体平台;platform="auto" 时自动挑选一个支持生图且可用的平台(兜底)。
     conversation_id 为空:开启新会话生图,并返回生成的会话 id;
     conversation_id 非空:基于该会话的历史图片继续生成/调整。
     images 为下载到本地的图片列表:url = 本机服务可直取的图片地址,
     path = 本地磁盘绝对路径(可直接读取)。原图防盗链已在内部处理。
     """
-    spec = get_provider(platform)
-    if not spec.supports_image:
-        raise RuntimeError(f"{spec.name} 当前配置不支持生图")
     if not prompt.strip():
         raise ValueError("prompt 不能为空")
 
-    def run(page):
-        adapter = get_adapter(page, spec, platform)
-        images, cid = adapter.gen_image(prompt, conversation_id=conversation_id)
-        # 原图 URL 有防盗链:在浏览器会话内下载,返回可直接用的 url + path
-        referer = spec.image_referer or spec.url
-        entries = [
-            e for e in (_save_image(page, u, referer, i, cid)
-                        for i, u in enumerate(images, 1))
-            if e
-        ]
-        return entries, cid
+    def run_one(key: str, spec):
+        if not spec.supports_image:
+            raise RuntimeError(f"{spec.name} 当前配置不支持生图")
 
-    try:
-        images, cid = _session(spec, run)
-    except Exception as exc:
-        log_activity("call", platform, f"图片生成失败: {exc} (prompt: {prompt[:200]})")
-        raise
-    if not images:
-        msg = f"{spec.name} 生图失败:未取到图片 (prompt: {prompt[:200]})"
-        log_activity("call", platform, msg)
-        raise RuntimeError(msg)
-    # 日志带提示词与图片链接(不渲染图片,只给可点链接)
-    urls = " ".join(e["url"] for e in images)
-    log_activity("call", platform, f"生图: {prompt[:200]}")
-    log_activity("call", platform, f"图片生成成功({len(images)}张): {urls}")
-    return {"images": images, "conversation_id": cid}
+        def run(page, headless):
+            # 记录生图请求(发送时刻),便于日志呈现真实时间线
+            log_activity("call", spec.name, f"生图: {prompt[:200]}")
+            adapter = get_adapter(page, spec, key, headless=headless)
+            images, cid = adapter.gen_image(prompt, conversation_id=conversation_id)
+            # 原图 URL 有防盗链:在浏览器会话内下载,返回可直接用的 url + path
+            referer = spec.image_referer or spec.url
+            entries = [
+                e for e in (_save_image(page, u, referer, i, cid)
+                            for i, u in enumerate(images, 1))
+                if e
+            ]
+            return entries, cid
+
+        try:
+            images, cid = _session(spec, run)
+        except Exception as exc:
+            log_activity("call", spec.name, f"图片生成失败: {exc} (prompt: {prompt[:200]})")
+            _refresh_login_state(key)  # 失败后纠正登录态
+            raise
+        if not images:
+            log_activity("call", spec.name, f"生图失败:未取到图片 (prompt: {prompt[:200]})")
+            _refresh_login_state(key)
+            raise RuntimeError(f"{spec.name} 当前暂时不可用")
+        # 日志带图片链接(不渲染图片,只给可点链接)
+        urls = " ".join(e["url"] for e in images)
+        log_activity("call", spec.name, f"图片生成成功({len(images)}张): {urls}")
+        return {"images": images, "conversation_id": cid, "platform": key}
+
+    if platform == "auto":
+        # 自动模式:按配置顺序,取支持生图且已登录+已验证的平台逐个试
+        candidates = [
+            (k, s) for k, s in list_provider_specs().items()
+            if s.supports_image
+            and s.verified
+            and get_login_state_store().get(k).logged_in
+        ]
+        if not candidates:
+            raise RuntimeError("所有可用平台均暂时不可用,请稍后再试")
+        for key, spec in candidates:
+            log_activity("call", spec.name, "auto:尝试该平台生图")
+            try:
+                return run_one(key, spec)
+            except Exception:
+                continue  # 试下一个
+        raise RuntimeError("所有可用平台均暂时不可用,请稍后再试")
+
+    spec = get_provider(platform)
+    return run_one(platform, spec)
 
 
 def check_login(platform: str) -> dict:
@@ -221,7 +318,7 @@ def check_login(platform: str) -> dict:
     if not (spec.logged_in_selector or spec.logged_out_selector):
         raise RuntimeError(f"{spec.name} 未配置登录检测选择器,无法检测")
 
-    def run(page):
+    def run(page, headless):  # headless 不影响登录检测,仅与 _session 签名一致
         if spec.ready_selector:
             try:
                 page.locator(spec.ready_selector).first.wait_for(
@@ -244,13 +341,13 @@ def check_login(platform: str) -> dict:
     store = get_login_state_store()
     if state == "in":
         store.set(platform, True, method="auto")
-        log_activity("login", platform, "登录检测:已登录")
+        log_activity("login", spec.name, "登录检测:已登录")
     elif state == "out":
         store.set(platform, False, method="auto")
-        log_activity("login", platform, "登录检测:未登录")
+        log_activity("login", spec.name, "登录检测:未登录")
     else:
         store.set(platform, False, method="unknown")
-        log_activity("login", platform, "登录检测:待确认(无法判定)")
+        log_activity("login", spec.name, "登录检测:待确认(无法判定)")
     st = store.get(platform)
     return {
         "platform": platform,
@@ -258,3 +355,20 @@ def check_login(platform: str) -> dict:
         "method": st.method,
         "checked_at": st.checked_at,
     }
+
+
+def _refresh_login_state(platform: str) -> None:
+    """调用失败后,检测真实登录态并更新(未登录则标记,避免下次还误判已登录)。
+
+    检测本身可能失败(如浏览器问题),一律忽略,不影响原始调用的失败结果。
+    """
+    try:
+        spec = get_provider(platform)
+    except KeyError:
+        return
+    if not (spec.logged_in_selector or spec.logged_out_selector):
+        return  # 未配置登录检测选择器,跳过
+    try:
+        check_login(platform)
+    except Exception:  # noqa: BLE001 - 登录检测失败不影响原始异常
+        pass
